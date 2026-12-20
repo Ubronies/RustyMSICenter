@@ -149,10 +149,6 @@ fn main() -> Result<(), slint::PlatformError> {
         install::uninstall();
         return Ok(());
     }
-    if let Some(rgb) = std::env::args().skip_while(|a| a != msi_sdk::PAINT_ARG).nth(1).as_deref().and_then(msi_sdk::parse_rgb) {
-        msi_sdk::paint_jrainbow(rgb);
-        return Ok(());
-    }
     if has(install::APPLY_ARG) {
         apply_saved();
         return Ok(());
@@ -179,7 +175,7 @@ fn main() -> Result<(), slint::PlatformError> {
     app.set_hex_text(hex_shared(app.get_current()));
     // каналы: сначала у всех текущий цвет окна
     app.set_digital_limit(load_limit().unwrap_or(255) as f32);
-    app.set_jrainbow_style(i32::from(load_commit() != MSI_COMMIT));
+    app.set_jrainbow_style(style_of(load_finish()));
     let saved = load_channels().unwrap_or_else(|| vec![app.get_current(); hw::CHANNELS]);
     let colors = std::rc::Rc::new(VecModel::from(saved));
     app.set_colors(ModelRc::from(colors.clone()));
@@ -247,14 +243,14 @@ fn main() -> Result<(), slint::PlatformError> {
             let (w, found) = (w.clone(), found.lock().unwrap().clone());
             let limit = w.upgrade().map_or(255, |a| a.get_digital_limit().round().clamp(1.0, 255.0) as u8);
             save_limit(limit);
-            let commit = w.upgrade().map_or(MSI_COMMIT, |a| if a.get_jrainbow_style() == 0 { MSI_COMMIT } else { OPENRGB_COMMIT });
-            save_commit(commit);
+            let finish = finish_of(w.upgrade().map_or(0, |a| a.get_jrainbow_style()));
+            save_finish(finish);
             if let Some(a) = w.upgrade() {
                 a.set_busy(true);
                 a.set_status("".into());
             }
             std::thread::spawn(move || {
-                let r = hw::apply(&found, &rgb, limit, commit);
+                let r = hw::apply(&found, &rgb, limit, finish);
                 ui(&w, move |a| {
                     let bad = r.is_err();
                     a.set_status(match r { Ok(t) | Err(t) => t }.into());
@@ -309,18 +305,11 @@ fn main() -> Result<(), slint::PlatformError> {
 
     {
         let w = app.as_weak();
-        app.on_sdk_paint(move |c| {
-            let w = w.clone();
+        app.on_clear_log(move || {
+            log::clear();
             if let Some(a) = w.upgrade() {
-                a.set_busy(true);
+                a.set_log_text(log::recent().into());
             }
-            std::thread::spawn(move || {
-                msi_sdk::paint_in_child((c.red(), c.green(), c.blue()));
-                ui(&w, |a| {
-                    a.set_busy(false);
-                    a.set_log_text(log::recent().into());
-                });
-            });
         });
     }
 
@@ -379,7 +368,7 @@ fn apply_saved() {
     for (slot, c) in rgb.iter_mut().zip(&colors) {
         *slot = (c.red(), c.green(), c.blue());
     }
-    match hw::apply(&found, &rgb, load_limit().unwrap_or(255), load_commit()) {
+    match hw::apply(&found, &rgb, load_limit().unwrap_or(255), load_finish()) {
         Ok(t) | Err(t) => log!("Автозапуск: {t}"),
     }
 }
@@ -400,17 +389,26 @@ fn save_limit(limit: u8) {
     }
 }
 
-/// Последняя команда адресным разъёмам (0x8F): как оставляет MSI Center или как пишет OpenRGB.
-const MSI_COMMIT: u8 = 0xFF;
-const OPENRGB_COMMIT: u8 = 0x01;
+/// Варианты «Последняя команда разъёму» по порядку кнопок: 0x8F как оставляет MSI Center, как пишет OpenRGB,
+/// всё сразу как в снимке MSI. В файле — значение 0x8F, а 0 — «всё сразу» (0x8F=00 никто не пишет).
+const FINISHES: [mystic::Finish; 3] = [mystic::Finish::Commit(0xFF), mystic::Finish::Commit(0x01), mystic::Finish::AllLikeMsi];
 
-fn load_commit() -> u8 {
-    data_file("jrainbow_commit.txt").and_then(|p| std::fs::read_to_string(p).ok()).and_then(|s| s.trim().parse().ok()).unwrap_or(MSI_COMMIT)
+fn finish_of(style: i32) -> mystic::Finish { FINISHES[usize::try_from(style).unwrap_or(0).min(FINISHES.len() - 1)] }
+
+fn style_of(f: mystic::Finish) -> i32 { FINISHES.iter().position(|&x| x == f).unwrap_or(0) as i32 }
+
+fn load_finish() -> mystic::Finish {
+    match data_file("jrainbow_commit.txt").and_then(|p| std::fs::read_to_string(p).ok()).and_then(|s| s.trim().parse::<u8>().ok()) {
+        Some(0) => mystic::Finish::AllLikeMsi,
+        Some(c) => mystic::Finish::Commit(c),
+        None => FINISHES[0],
+    }
 }
 
-fn save_commit(commit: u8) {
+fn save_finish(f: mystic::Finish) {
+    let v = match f { mystic::Finish::Commit(c) => c, mystic::Finish::AllLikeMsi => 0 };
     if let Some(path) = data_file("jrainbow_commit.txt").filter(|_| !demo()) {
-        let _ = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(path, commit.to_string()));
+        let _ = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(path, v.to_string()));
     }
 }
 

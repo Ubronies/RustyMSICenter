@@ -30,19 +30,21 @@ pub fn write(msg: impl AsRef<str>) {
         && let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path()) {
         let _ = writeln!(f, "{line}");
     }
-    // в stdout — для родителя, когда SDK зовём в дочернем процессе (у окна stdout нет, запись просто теряется)
-    let _ = writeln!(std::io::stdout(), "{line}");
-    remember(line);
-}
-
-/// Строка только в окно «Диагностика», без файла: её уже записал дочерний процесс.
-pub fn remember(line: String) {
     let mut lines = LINES.lock().unwrap_or_else(|e| e.into_inner());
     lines.push(line);
     if lines.len() > KEEP {
         let extra = lines.len() - KEEP;
         lines.drain(..extra);
     }
+}
+
+/// Кнопка «Очистить лог»: пустой файл и пустое окно; первой строкой — что лог очищен.
+pub fn clear() {
+    if !crate::demo() {
+        let _ = std::fs::write(path(), "");
+    }
+    LINES.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    write(format!("==== Лог очищен (v{})", env!("CARGO_PKG_VERSION")));
 }
 
 pub fn recent() -> String { LINES.lock().unwrap_or_else(|e| e.into_inner()).join("\n") }

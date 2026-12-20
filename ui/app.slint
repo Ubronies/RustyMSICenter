@@ -229,7 +229,7 @@ export component App inherits Window {
     callback check-update();
     callback snapshot();
     callback sdk-query();
-    callback sdk-paint(color);
+    callback clear-log();
     callback rescan();
     callback open-log();
     pure callback to-hex(color) -> string;
@@ -466,12 +466,11 @@ export component App inherits Window {
                     spacing: 8px;
                     alignment: start;
                     Button { text: "Спросить SDK"; glyph: "\u{E946}"; enabled: !root.busy; clicked => { root.sdk-query(); } }
-                    Button { text: "JRAINBOW через SDK"; glyph: "\u{E790}"; enabled: !root.busy; clicked => { root.sdk-paint(root.colors[11]); } }
                     Button { text: "Снимок"; glyph: "\u{E722}"; enabled: !root.busy; clicked => { root.snapshot(); } }
                     Button { text: "Искать заново"; glyph: "\u{E72C}"; enabled: !root.busy; clicked => { root.rescan(); } }
                     Button { text: "Открыть лог"; glyph: "\u{E8E5}"; clicked => { root.open-log(); } }
+                    Button { text: "Очистить лог"; glyph: "\u{E74D}"; enabled: !root.busy; clicked => { root.clear-log(); } }
                 }
-                Caption { text: "«JRAINBOW через SDK» красит вентиляторы цветом канала JRAINBOW силами MSI. Работает, пока MSI Center не закрыт."; }
                 Caption { text: "Лог пишется в " + root.log-path + ". Если что-то не так — пришлите этот файл Rusty."; }
                 Card {
                     vertical-stretch: 1;
@@ -531,13 +530,12 @@ export component App inherits Window {
                             }
                             Label { text: round(root.digital-limit); width: 36px; horizontal-alignment: right; }
                         }
+                        Label { text: "Последняя команда разъёму"; }
                         HorizontalLayout {
-                            spacing: 12px;
-                            Label { text: "Последняя команда разъёму"; vertical-alignment: center; }
-                            Rectangle { horizontal-stretch: 1; }
+                            alignment: start;
                             Segmented {
-                                options: ["Как MSI Center", "Как OpenRGB"];
-                                segment-width: 130px;
+                                options: ["0x8F как MSI", "Как OpenRGB", "Всё сразу"];
+                                segment-width: 110px;
                                 selected <=> root.jrainbow-style;
                             }
                         }

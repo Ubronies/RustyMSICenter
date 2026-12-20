@@ -108,6 +108,30 @@ pub fn set_static(bus: &dyn Bus, zones: &[(u8, u8, u8); 11], digital: (u8, u8, u
     jrainbow_static(bus, digital, commit)
 }
 
+/// Чем заканчиваем запись в адресные разъёмы.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Finish {
+    /// обычный порядок OpenRGB, последнее значение 0x8F — это
+    Commit(u8),
+    /// повторить состояние, которое оставляет MSI Center (снимки друга, 20.12.2026): все зоны сразу
+    /// (80–83 = FF), один цвет, 0x8F = FF, режим 0x9F остаётся 00 — «статичный» 02 не включаем
+    AllLikeMsi,
+}
+
+/// Эксперимент «Всё сразу»: один цвет на все зоны, как в снимке под MSI Center. `rgb` — как есть, без гаммы.
+pub fn set_all_like_msi(bus: &dyn Bus, rgb: (u8, u8, u8)) -> Result<(), String> {
+    let p = probe(bus)?;
+    if !p.supported() {
+        return Err(format!("контроллер 0x29 ответил id 0x{:02X}, подпись 0x{:02X} — плата не та, писать не буду", p.board_id, p.signature));
+    }
+    let _hold = bus.hold()?;
+    // снять прежний эффект (наш 02 тоже): режим 00 и чёрный — как в обычном порядке
+    mode(bus, ANALOG_ZONES, MODE_RESET)?;
+    command(bus, CMD_DIGITAL_ENABLE, 1)?;
+    color(bus, 0xFFFF_FFFF, rgb)?;
+    command(bus, CMD_DIGITAL_STATIC, 0xFF)
+}
+
 fn jrainbow_static(bus: &dyn Bus, rgb: (u8, u8, u8), commit: u8) -> Result<(), String> {
     select(bus, 0)?;
     for (reg, v) in [(CMD_DIGITAL_ENABLE, 1), (0x84, 0xFE), (0x85, 0), (0xC1, 0), (0xC3, 0), (0xAF, 0)] {
@@ -135,9 +159,20 @@ mod tests {
     }
 
     #[test]
+    fn like_msi_leaves_all_zones_color_and_mode_zero() {
+        let f = board(0x77);
+        set_all_like_msi(&f, (0xFF, 0, 0)).unwrap();
+        let w = f.writes.borrow();
+        // в конце: все зоны выбраны, цвет без изменений, 0x8F=FF трижды; 0x9F=02 не пишем вовсе
+        assert_eq!(w[w.len() - 10..], ["29:80=FF", "29:81=FF", "29:82=FF", "29:83=FF", "29:88=FF", "29:89=00", "29:8A=00", "29:8F=FF", "29:8F=FF", "29:8F=FF"]);
+        assert!(w.iter().filter(|x| x.starts_with("29:9F=")).all(|x| x == "29:9F=00"), "режим только 00");
+    }
+
+    #[test]
     fn unknown_board_is_never_written() {
         let f = board(0x12);
         assert!(set_static(&f, &[(255, 0, 0); 11], (255, 0, 0), 1).is_err());
+        assert!(set_all_like_msi(&f, (255, 0, 0)).is_err());
         assert!(f.writes.borrow().is_empty());
     }
 

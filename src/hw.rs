@@ -103,8 +103,12 @@ pub fn detect() -> Found {
 }
 
 /// Применить цвета каналов; в ответе — короткий итог для окна (подробности в логе).
-pub fn apply(found: &Found, colors: &[Rgb; CHANNELS], limit: u8, commit: u8) -> Result<String, String> {
-    log!("Применяю (предел JRAINBOW {limit}, финал 0x8F={commit:02X}): {}", colors.iter().map(|&c| hex(c)).collect::<Vec<_>>().join(" "));
+pub fn apply(found: &Found, colors: &[Rgb; CHANNELS], limit: u8, finish: mystic::Finish) -> Result<String, String> {
+    let how = match finish {
+        mystic::Finish::Commit(c) => format!("предел JRAINBOW {limit}, финал 0x8F={c:02X}"),
+        mystic::Finish::AllLikeMsi => format!("всё сразу как MSI, цвет JRAINBOW {} без гаммы", hex(colors[DIGITAL])),
+    };
+    log!("Применяю ({how}): {}", colors.iter().map(|&c| hex(c)).collect::<Vec<_>>().join(" "));
     if crate::demo() {
         std::thread::sleep(std::time::Duration::from_millis(800));
         return Ok("Демо: железо не трогал".into());
@@ -115,7 +119,10 @@ pub fn apply(found: &Found, colors: &[Rgb; CHANNELS], limit: u8, commit: u8) -> 
     let mut done = Vec::new();
     let mut errors = Vec::new();
     match found.board_port {
-        Some(port) => match SmBus::new(port).and_then(|bus| mystic::set_static(&bus, &zones, digital(hw[DIGITAL], limit), commit)) {
+        Some(port) => match SmBus::new(port).and_then(|bus| match finish {
+            mystic::Finish::Commit(c) => mystic::set_static(&bus, &zones, digital(hw[DIGITAL], limit), c),
+            mystic::Finish::AllLikeMsi => mystic::set_all_like_msi(&bus, colors[DIGITAL]),
+        }) {
             Ok(()) => { log!("  плата: готово"); done.push("плата"); }
             Err(e) => { log!("  плата: {e}"); errors.push(format!("плата: {e}")); }
         },
