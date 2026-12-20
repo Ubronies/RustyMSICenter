@@ -187,8 +187,8 @@ export component App inherits Window {
     in-out property <int> page: 0;
 
     // выбранный цвет в HSV — так его удобно крутить ползунками
-    in-out property <float> hue: 356;
-    in-out property <float> sat: 88;
+    in-out property <float> hue: 0;
+    in-out property <float> sat: 100;
     in-out property <float> val: 100;
     out property <color> current: hsv(hue, sat / 100, val / 100);
     // цвет каждого канала (порядок — как в списке «Каналы»); модель задаёт Rust
@@ -210,7 +210,8 @@ export component App inherits Window {
     in property <string> update-check; // итог ручной проверки обновлений
     // предел яркости адресного канала JRAINBOW/JCORSAIR, 1..255 (см. hw::digital)
     in-out property <float> digital-limit: 255;
-    in-out property <int> jrainbow-style;
+    in-out property <float> digital-blue: 85;
+    in-out property <int> jrainbow-style: 2;
     in property <bool> installed;
     in property <bool> desktop-icon;
     in property <bool> autostart;
@@ -368,7 +369,7 @@ export component App inherits Window {
                                 alignment: start;
                                 // красный Raywing, белый, лёд, фиолетовый, изумруд, янтарь, розовый, выкл
                                 for s in [
-                                    { c: #ff1a2b, n: "Красный" }, { c: #ffffff, n: "Белый" }, { c: #5ad1ff, n: "Лёд" },
+                                    { c: #ff0000, n: "Красный" }, { c: #ffffff, n: "Белый" }, { c: #5ad1ff, n: "Лёд" },
                                     { c: #8b5cf6, n: "Фиолетовый" }, { c: #22c55e, n: "Изумруд" }, { c: #ffb020, n: "Янтарь" },
                                     { c: #ff4fa3, n: "Розовый" }, { c: #000000, n: "Выключить" }
                                 ]: Swatch {
@@ -519,7 +520,7 @@ export component App inherits Window {
                         spacing: 10px;
                         Heading { text: "Предел яркости JRAINBOW / JCORSAIR"; }
                         Caption {
-                            text: "Самое большое значение цвета для адресного разъёма. Ниже — второй опыт: как завершать настройку разъёма. Пробуйте с чисто красным #FF0000 и жмите «Применить» на странице подсветки. Железу это ничем не грозит.";
+                            text: "Самое большое значение цвета для адресного разъёма (в «Новом» не действует). «Синий» убирает голубизну белого у вентиляторов. Подбирайте на белом #FFFFFF и жмите «Применить» на странице подсветки. Железу это ничем не грозит.";
                             wrap: word-wrap;
                         }
                         HorizontalLayout {
@@ -530,11 +531,20 @@ export component App inherits Window {
                             }
                             Label { text: round(root.digital-limit); width: 36px; horizontal-alignment: right; }
                         }
+                        HorizontalLayout {
+                            spacing: 12px;
+                            Label { text: "Синий, %"; vertical-alignment: center; width: 70px; }
+                            Slider {
+                                minimum: 30; maximum: 100; step: 1;
+                                value <=> root.digital-blue;
+                            }
+                            Label { text: round(root.digital-blue); width: 36px; horizontal-alignment: right; }
+                        }
                         Label { text: "Последняя команда разъёму"; }
                         HorizontalLayout {
                             alignment: start;
                             Segmented {
-                                options: ["0x8F как MSI", "Как OpenRGB", "Всё сразу"];
+                                options: ["0x8F как MSI", "Как OpenRGB", "Новый"];
                                 segment-width: 110px;
                                 selected <=> root.jrainbow-style;
                             }

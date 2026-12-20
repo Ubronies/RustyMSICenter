@@ -175,6 +175,7 @@ fn main() -> Result<(), slint::PlatformError> {
     app.set_hex_text(hex_shared(app.get_current()));
     // каналы: сначала у всех текущий цвет окна
     app.set_digital_limit(load_limit().unwrap_or(255) as f32);
+    app.set_digital_blue(load_blue() as f32);
     app.set_jrainbow_style(style_of(load_finish()));
     let saved = load_channels().unwrap_or_else(|| vec![app.get_current(); hw::CHANNELS]);
     let colors = std::rc::Rc::new(VecModel::from(saved));
@@ -243,6 +244,8 @@ fn main() -> Result<(), slint::PlatformError> {
             let (w, found) = (w.clone(), found.lock().unwrap().clone());
             let limit = w.upgrade().map_or(255, |a| a.get_digital_limit().round().clamp(1.0, 255.0) as u8);
             save_limit(limit);
+            let blue = w.upgrade().map_or(DEFAULT_BLUE, |a| a.get_digital_blue().round().clamp(30.0, 100.0) as u8);
+            save_blue(blue);
             let finish = finish_of(w.upgrade().map_or(0, |a| a.get_jrainbow_style()));
             save_finish(finish);
             if let Some(a) = w.upgrade() {
@@ -250,7 +253,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 a.set_status("".into());
             }
             std::thread::spawn(move || {
-                let r = hw::apply(&found, &rgb, limit, finish);
+                let r = hw::apply(&found, &rgb, limit, blue, finish);
                 ui(&w, move |a| {
                     let bad = r.is_err();
                     a.set_status(match r { Ok(t) | Err(t) => t }.into());
@@ -368,7 +371,7 @@ fn apply_saved() {
     for (slot, c) in rgb.iter_mut().zip(&colors) {
         *slot = (c.red(), c.green(), c.blue());
     }
-    match hw::apply(&found, &rgb, load_limit().unwrap_or(255), load_finish()) {
+    match hw::apply(&found, &rgb, load_limit().unwrap_or(255), load_blue(), load_finish()) {
         Ok(t) | Err(t) => log!("Автозапуск: {t}"),
     }
 }
@@ -389,8 +392,21 @@ fn save_limit(limit: u8) {
     }
 }
 
+/// Доля синего на вентиляторах, %: белый у друга голубоватый; 85 — догадка, подгоняет он сам.
+const DEFAULT_BLUE: u8 = 85;
+
+fn load_blue() -> u8 {
+    data_file("jrainbow_blue.txt").and_then(|p| std::fs::read_to_string(p).ok()).and_then(|s| s.trim().parse().ok()).unwrap_or(DEFAULT_BLUE)
+}
+
+fn save_blue(blue: u8) {
+    if let Some(path) = data_file("jrainbow_blue.txt").filter(|_| !demo()) {
+        let _ = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(path, blue.to_string()));
+    }
+}
+
 /// Варианты «Последняя команда разъёму» по порядку кнопок: 0x8F как оставляет MSI Center, как пишет OpenRGB,
-/// всё сразу как в снимке MSI. В файле — значение 0x8F, а 0 — «всё сразу» (0x8F=00 никто не пишет).
+/// «Новый» (разъёмы как MSI). В файле — значение 0x8F, а 0 — «Новый» (0x8F=00 никто не пишет).
 const FINISHES: [mystic::Finish; 3] = [mystic::Finish::Commit(0xFF), mystic::Finish::Commit(0x01), mystic::Finish::AllLikeMsi];
 
 fn finish_of(style: i32) -> mystic::Finish { FINISHES[usize::try_from(style).unwrap_or(0).min(FINISHES.len() - 1)] }
@@ -401,7 +417,8 @@ fn load_finish() -> mystic::Finish {
     match data_file("jrainbow_commit.txt").and_then(|p| std::fs::read_to_string(p).ok()).and_then(|s| s.trim().parse::<u8>().ok()) {
         Some(0) => mystic::Finish::AllLikeMsi,
         Some(c) => mystic::Finish::Commit(c),
-        None => FINISHES[0],
+        // «Новый» — единственный, при котором вентиляторы горели на полную (20.12.2026)
+        None => mystic::Finish::AllLikeMsi,
     }
 }
 

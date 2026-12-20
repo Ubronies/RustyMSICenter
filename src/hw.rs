@@ -24,6 +24,9 @@ fn digital((r, g, b): Rgb, limit: u8) -> Rgb {
     (f(r), f(g), f(b))
 }
 
+/// Белый на вентиляторах друга голубоватый (20.12.2026): синий у светодиодов ярче. `blue` — доля синего, %.
+fn trim_blue((r, g, b): Rgb, blue: u8) -> Rgb { (r, g, (b as u16 * blue.min(100) as u16 / 100) as u8) }
+
 fn hex((r, g, b): Rgb) -> String { format!("#{r:02X}{g:02X}{b:02X}") }
 
 /// Что нашли; строки — для карточек в окне.
@@ -103,11 +106,12 @@ pub fn detect() -> Found {
 }
 
 /// Применить цвета каналов; в ответе — короткий итог для окна (подробности в логе).
-pub fn apply(found: &Found, colors: &[Rgb; CHANNELS], limit: u8, finish: mystic::Finish) -> Result<String, String> {
+pub fn apply(found: &Found, colors: &[Rgb; CHANNELS], limit: u8, blue: u8, finish: mystic::Finish) -> Result<String, String> {
     let how = match finish {
         mystic::Finish::Commit(c) => format!("предел JRAINBOW {limit}, финал 0x8F={c:02X}"),
-        mystic::Finish::AllLikeMsi => format!("всё сразу как MSI, цвет JRAINBOW {} без гаммы", hex(colors[DIGITAL])),
+        mystic::Finish::AllLikeMsi => "разъёмы как MSI, плата по зонам".into(),
     };
+    let how = format!("{how}, синий JRAINBOW {blue}%");
     log!("Применяю ({how}): {}", colors.iter().map(|&c| hex(c)).collect::<Vec<_>>().join(" "));
     if crate::demo() {
         std::thread::sleep(std::time::Duration::from_millis(800));
@@ -116,12 +120,15 @@ pub fn apply(found: &Found, colors: &[Rgb; CHANNELS], limit: u8, finish: mystic:
     let hw: Vec<Rgb> = colors.iter().map(|&c| gamma(c)).collect();
     log!("  после гаммы: {}", hw.iter().map(|&c| hex(c)).collect::<Vec<_>>().join(" "));
     let zones: [Rgb; 11] = hw[..11].try_into().unwrap();
+    // #FF1A2B без гаммы на вентиляторах — тёмно-розовый (0.1.11), поэтому гамма и в «Новом»
+    let fans = trim_blue(hw[DIGITAL], blue);
+    log!("  вентиляторам: {}", hex(fans));
     let mut done = Vec::new();
     let mut errors = Vec::new();
     match found.board_port {
         Some(port) => match SmBus::new(port).and_then(|bus| match finish {
-            mystic::Finish::Commit(c) => mystic::set_static(&bus, &zones, digital(hw[DIGITAL], limit), c),
-            mystic::Finish::AllLikeMsi => mystic::set_all_like_msi(&bus, colors[DIGITAL]),
+            mystic::Finish::Commit(c) => mystic::set_static(&bus, &zones, digital(fans, limit), c),
+            mystic::Finish::AllLikeMsi => mystic::set_all_like_msi(&bus, &zones, fans),
         }) {
             Ok(()) => { log!("  плата: готово"); done.push("плата"); }
             Err(e) => { log!("  плата: {e}"); errors.push(format!("плата: {e}")); }
@@ -181,6 +188,13 @@ mod tests {
         let (r, g, b) = gamma((0xFF, 0x1A, 0x2B));
         assert_eq!(r, 255);
         assert!(g <= 2 && b <= 6, "{g} {b}");
+    }
+
+    #[test]
+    fn trim_blue_scales_only_blue() {
+        assert_eq!(super::trim_blue((255, 255, 255), 80), (255, 255, 204));
+        assert_eq!(super::trim_blue((10, 20, 200), 100), (10, 20, 200));
+        assert_eq!(super::trim_blue((10, 20, 200), 150), (10, 20, 200), "больше 100% не усиливаем");
     }
 
     #[test]

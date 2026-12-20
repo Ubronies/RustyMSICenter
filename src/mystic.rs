@@ -113,23 +113,30 @@ pub fn set_static(bus: &dyn Bus, zones: &[(u8, u8, u8); 11], digital: (u8, u8, u
 pub enum Finish {
     /// обычный порядок OpenRGB, последнее значение 0x8F — это
     Commit(u8),
-    /// повторить состояние, которое оставляет MSI Center (снимки друга, 20.12.2026): все зоны сразу
-    /// (80–83 = FF), один цвет, 0x8F = FF, режим 0x9F остаётся 00 — «статичный» 02 не включаем
+    /// разъёмы «как MSI»: без регистров 84/85/C1/C3/AF из OpenRGB (Carbon), цвет на все зоны, 0x8F FE→FF
     AllLikeMsi,
 }
 
-/// Эксперимент «Всё сразу»: один цвет на все зоны, как в снимке под MSI Center. `rgb` — как есть, без гаммы.
-pub fn set_all_like_msi(bus: &dyn Bus, rgb: (u8, u8, u8)) -> Result<(), String> {
+/// «Новый» способ (0.1.12). В 0.1.11 цвет на все зоны (80–83=FF) без 84/85/C1/C3/AF впервые зажёг вентиляторы
+/// на полную, но плата оставалась в режиме сброса (разные цвета), а со второго раза цвет не менялся (0x8F уже FF).
+/// Теперь: разъёмы как в 0.1.11, но с FE→FF; затем плата по зонам, как в обычном порядке. `fans` — уже с гаммой.
+pub fn set_all_like_msi(bus: &dyn Bus, zones: &[(u8, u8, u8); 11], fans: (u8, u8, u8)) -> Result<(), String> {
     let p = probe(bus)?;
     if !p.supported() {
         return Err(format!("контроллер 0x29 ответил id 0x{:02X}, подпись 0x{:02X} — плата не та, писать не буду", p.board_id, p.signature));
     }
     let _hold = bus.hold()?;
-    // снять прежний эффект (наш 02 тоже): режим 00 и чёрный — как в обычном порядке
     mode(bus, ANALOG_ZONES, MODE_RESET)?;
     command(bus, CMD_DIGITAL_ENABLE, 1)?;
-    color(bus, 0xFFFF_FFFF, rgb)?;
-    command(bus, CMD_DIGITAL_STATIC, 0xFF)
+    command(bus, CMD_DIGITAL_STATIC, 0xFE)?;
+    color(bus, 0xFFFF_FFFF, fans)?;
+    command(bus, CMD_DIGITAL_STATIC, 0xFF)?;
+    // плата: «статичный» только для обычных зон и свой цвет каждой — поверх общего цвета выше
+    mode(bus, ANALOG_ZONES, MODE_STATIC)?;
+    for (mask, rgb) in ZONES.iter().zip(zones) {
+        color(bus, *mask, *rgb)?;
+    }
+    Ok(())
 }
 
 fn jrainbow_static(bus: &dyn Bus, rgb: (u8, u8, u8), commit: u8) -> Result<(), String> {
@@ -159,20 +166,30 @@ mod tests {
     }
 
     #[test]
-    fn like_msi_leaves_all_zones_color_and_mode_zero() {
+    fn like_msi_fans_without_openrgb_extras_then_board_by_zone() {
         let f = board(0x77);
-        set_all_like_msi(&f, (0xFF, 0, 0)).unwrap();
+        let mut zones = [(1, 2, 3); 11];
+        zones[0] = (0x11, 0x22, 0x33);
+        set_all_like_msi(&f, &zones, (0xFF, 0, 0)).unwrap();
         let w = f.writes.borrow();
-        // в конце: все зоны выбраны, цвет без изменений, 0x8F=FF трижды; 0x9F=02 не пишем вовсе
-        assert_eq!(w[w.len() - 10..], ["29:80=FF", "29:81=FF", "29:82=FF", "29:83=FF", "29:88=FF", "29:89=00", "29:8A=00", "29:8F=FF", "29:8F=FF", "29:8F=FF"]);
-        assert!(w.iter().filter(|x| x.starts_with("29:9F=")).all(|x| x == "29:9F=00"), "режим только 00");
+        let fe = w.iter().position(|x| x == "29:8F=FE").expect("FE перед цветом");
+        assert_eq!(w[fe..fe + 13], ["29:8F=FE", "29:8F=FE", "29:8F=FE", "29:80=FF", "29:81=FF", "29:82=FF", "29:83=FF",
+            "29:88=FF", "29:89=00", "29:8A=00", "29:8F=FF", "29:8F=FF", "29:8F=FF"]);
+        for reg in ["84", "85", "C1", "C3", "AF"] {
+            assert!(!w.iter().any(|x| x.starts_with(&format!("29:{reg}="))), "{reg} не пишем");
+        }
+        assert!(w[fe..].iter().any(|x| x == "29:9F=02"), "плата в «статичном» после разъёмов");
+        // последняя зона (0x0200) — последней, кожух I/O (0x0400) — своим цветом
+        assert!(w.ends_with(&["29:80=00".into(), "29:81=02".into(), "29:82=00".into(), "29:83=00".into(),
+            "29:88=01".into(), "29:89=02".into(), "29:8A=03".into()]));
+        assert!(w.windows(7).any(|x| x == ["29:80=00", "29:81=04", "29:82=00", "29:83=00", "29:88=11", "29:89=22", "29:8A=33"]));
     }
 
     #[test]
     fn unknown_board_is_never_written() {
         let f = board(0x12);
         assert!(set_static(&f, &[(255, 0, 0); 11], (255, 0, 0), 1).is_err());
-        assert!(set_all_like_msi(&f, (255, 0, 0)).is_err());
+        assert!(set_all_like_msi(&f, &[(255, 0, 0); 11], (255, 0, 0)).is_err());
         assert!(f.writes.borrow().is_empty());
     }
 
