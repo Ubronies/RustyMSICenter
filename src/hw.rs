@@ -16,6 +16,11 @@ fn gamma((r, g, b): Rgb) -> Rgb {
     (f(r), f(g), f(b))
 }
 
+/// JRAINBOW у друга (20.12.2026): тёмно-красный 0x0C чистый, а 0xFF красного даёт розовый, белый — синий.
+/// Похоже, адресный канал понимает только 0..127 и старший бит «протекает» в соседний цвет — делим пополам.
+/// shortcut: догадка по трём фото; если и после этого оттенки врут — искать, что шлёт сам MSI Center.
+fn digital((r, g, b): Rgb) -> Rgb { (r >> 1, g >> 1, b >> 1) }
+
 fn hex((r, g, b): Rgb) -> String { format!("#{r:02X}{g:02X}{b:02X}") }
 
 /// Что нашли; строки — для карточек в окне.
@@ -107,7 +112,7 @@ pub fn apply(found: &Found, colors: &[Rgb; CHANNELS]) -> Result<String, String> 
     let mut done = Vec::new();
     let mut errors = Vec::new();
     match found.board_port {
-        Some(port) => match SmBus::new(port).and_then(|bus| mystic::set_static(&bus, &zones, hw[DIGITAL])) {
+        Some(port) => match SmBus::new(port).and_then(|bus| mystic::set_static(&bus, &zones, digital(hw[DIGITAL]))) {
             Ok(()) => { log!("  плата: готово"); done.push("плата"); }
             Err(e) => { log!("  плата: {e}"); errors.push(format!("плата: {e}")); }
         },
@@ -149,5 +154,10 @@ mod tests {
         let (r, g, b) = gamma((0xFF, 0x1A, 0x2B));
         assert_eq!(r, 255);
         assert!(g <= 2 && b <= 6, "{g} {b}");
+    }
+
+    #[test]
+    fn digital_never_sets_top_bit() {
+        assert_eq!(super::digital((255, 255, 255)), (127, 127, 127));
     }
 }
