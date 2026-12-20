@@ -16,10 +16,13 @@ fn gamma((r, g, b): Rgb) -> Rgb {
     (f(r), f(g), f(b))
 }
 
-/// JRAINBOW у друга (20.12.2026): тёмно-красный 0x0C чистый, а 0xFF красного даёт розовый, белый — синий.
-/// Похоже, адресный канал понимает только 0..127 и старший бит «протекает» в соседний цвет — делим пополам.
-/// shortcut: догадка по трём фото; если и после этого оттенки врут — искать, что шлёт сам MSI Center.
-fn digital((r, g, b): Rgb) -> Rgb { (r >> 1, g >> 1, b >> 1) }
+/// JRAINBOW у друга (20.12.2026): тёмно-красный 0x0C чистый, а яркий красный уходит в розовый, белый — в синий;
+/// деление пополам (0.1.4) не помогло. Пока причина не найдена (см. «Снимок контроллера»), предел яркости
+/// адресного канала выбирает пользователь в настройках: каждый цвет масштабируется в 0..limit.
+fn digital((r, g, b): Rgb, limit: u8) -> Rgb {
+    let f = |v: u8| (v as u16 * limit as u16 / 255) as u8;
+    (f(r), f(g), f(b))
+}
 
 fn hex((r, g, b): Rgb) -> String { format!("#{r:02X}{g:02X}{b:02X}") }
 
@@ -100,8 +103,8 @@ pub fn detect() -> Found {
 }
 
 /// Применить цвета каналов; в ответе — короткий итог для окна (подробности в логе).
-pub fn apply(found: &Found, colors: &[Rgb; CHANNELS]) -> Result<String, String> {
-    log!("Применяю: {}", colors.iter().map(|&c| hex(c)).collect::<Vec<_>>().join(" "));
+pub fn apply(found: &Found, colors: &[Rgb; CHANNELS], limit: u8) -> Result<String, String> {
+    log!("Применяю (предел JRAINBOW {limit}): {}", colors.iter().map(|&c| hex(c)).collect::<Vec<_>>().join(" "));
     if crate::demo() {
         std::thread::sleep(std::time::Duration::from_millis(800));
         return Ok("Демо: железо не трогал".into());
@@ -112,7 +115,7 @@ pub fn apply(found: &Found, colors: &[Rgb; CHANNELS]) -> Result<String, String> 
     let mut done = Vec::new();
     let mut errors = Vec::new();
     match found.board_port {
-        Some(port) => match SmBus::new(port).and_then(|bus| mystic::set_static(&bus, &zones, digital(hw[DIGITAL]))) {
+        Some(port) => match SmBus::new(port).and_then(|bus| mystic::set_static(&bus, &zones, digital(hw[DIGITAL], limit))) {
             Ok(()) => { log!("  плата: готово"); done.push("плата"); }
             Err(e) => { log!("  плата: {e}"); errors.push(format!("плата: {e}")); }
         },
@@ -123,6 +126,23 @@ pub fn apply(found: &Found, colors: &[Rgb; CHANNELS]) -> Result<String, String> 
         Err(e) => { log!("  память: {e}"); errors.push(format!("память: {e}")); }
     }
     if errors.is_empty() { Ok(format!("Готово: {}", done.join(" и "))) } else { Err(errors.join("; ")) }
+}
+
+/// Записать в лог регистры контроллера платы (только чтение).
+pub fn snapshot(found: &Found) {
+    log!("---- Снимок контроллера платы 0x29");
+    if crate::demo() {
+        log!("  ДЕМО: железо не трогаю");
+        return;
+    }
+    let Some(port) = found.board_port else {
+        log!("  контроллер платы не найден");
+        return;
+    };
+    match SmBus::new(port).and_then(|bus| mystic::dump(&bus)) {
+        Ok(rows) => rows.iter().for_each(|r| log!("  {r}")),
+        Err(e) => log!("  {e}"),
+    }
 }
 
 fn ram(rgb: Rgb) -> Result<usize, String> {
@@ -157,7 +177,8 @@ mod tests {
     }
 
     #[test]
-    fn digital_never_sets_top_bit() {
-        assert_eq!(super::digital((255, 255, 255)), (127, 127, 127));
+    fn digital_scales_to_limit() {
+        assert_eq!(super::digital((255, 128, 0), 255), (255, 128, 0));
+        assert_eq!(super::digital((255, 128, 0), 100), (100, 50, 0));
     }
 }

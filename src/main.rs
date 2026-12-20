@@ -65,13 +65,19 @@ fn scan(app: Weak<App>, found: Arc<Mutex<hw::Found>>) {
 }
 
 fn check_update(app: Weak<App>) {
-    std::thread::spawn(move || match update::latest() {
-        Ok(Some(r)) if update::is_newer(&r.version, VERSION) => {
-            log!("Обновление: есть v{}", r.version);
-            ui(&app, move |a| a.set_update_version(r.version.into()));
-        }
-        Ok(_) => log!("Обновление: версия свежая"),
-        Err(e) => log!("Обновление: не проверить ({e})"),
+    ui(&app, |a| a.set_update_check("Проверяю…".into()));
+    std::thread::spawn(move || {
+        let text = match update::latest() {
+            Ok(Some(r)) if update::is_newer(&r.version, VERSION) => {
+                log!("Обновление: есть v{}", r.version);
+                let (v, t) = (r.version.clone(), format!("Есть версия {}", r.version));
+                ui(&app, move |a| a.set_update_version(v.into()));
+                t
+            }
+            Ok(_) => { log!("Обновление: версия свежая"); "Это последняя версия".into() }
+            Err(e) => { log!("Обновление: не проверить ({e})"); format!("Не удалось проверить: {e}") }
+        };
+        ui(&app, move |a| a.set_update_check(text.into()));
     });
 }
 
@@ -153,6 +159,7 @@ fn main() -> Result<(), slint::PlatformError> {
     app.on_to_hex(hex_shared);
     app.set_hex_text(hex_shared(app.get_current()));
     // каналы: сначала у всех текущий цвет окна
+    app.set_digital_limit(load_limit().unwrap_or(255) as f32);
     let saved = load_channels().unwrap_or_else(|| vec![app.get_current(); hw::CHANNELS]);
     let colors = std::rc::Rc::new(VecModel::from(saved));
     app.set_colors(ModelRc::from(colors.clone()));
@@ -209,12 +216,14 @@ fn main() -> Result<(), slint::PlatformError> {
             }
             save_channels(&colors.iter().collect::<Vec<_>>());
             let (w, found) = (w.clone(), found.lock().unwrap().clone());
+            let limit = w.upgrade().map_or(255, |a| a.get_digital_limit().round().clamp(1.0, 255.0) as u8);
+            save_limit(limit);
             if let Some(a) = w.upgrade() {
                 a.set_busy(true);
                 a.set_status("".into());
             }
             std::thread::spawn(move || {
-                let r = hw::apply(&found, &rgb);
+                let r = hw::apply(&found, &rgb, limit);
                 ui(&w, move |a| {
                     let bad = r.is_err();
                     a.set_status(match r { Ok(t) | Err(t) => t }.into());
@@ -228,6 +237,26 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         let w = app.as_weak();
         app.on_do_update(move || do_update(w.clone()));
+    }
+    {
+        let w = app.as_weak();
+        app.on_check_update(move || check_update(w.clone()));
+    }
+    {
+        let (w, found) = (app.as_weak(), found.clone());
+        app.on_snapshot(move || {
+            let (w, found) = (w.clone(), found.lock().unwrap().clone());
+            if let Some(a) = w.upgrade() {
+                a.set_busy(true);
+            }
+            std::thread::spawn(move || {
+                hw::snapshot(&found);
+                ui(&w, |a| {
+                    a.set_busy(false);
+                    a.set_log_text(log::recent().into());
+                });
+            });
+        });
     }
 
     // старт: MSI Center, железо, обновления — всё в фоне, окно появляется сразу
@@ -250,9 +279,20 @@ fn main() -> Result<(), slint::PlatformError> {
     Ok(())
 }
 
-/// Цвета каналов между запусками: по строке «#RRGGBB» на канал, в %APPDATA%\RustyMSICenter.
-fn channels_file() -> Option<std::path::PathBuf> {
-    Some(std::path::PathBuf::from(std::env::var_os("APPDATA")?).join("RustyMSICenter").join("channels.txt"))
+/// Настройки между запусками лежат в %APPDATA%\RustyMSICenter.
+fn data_file(name: &str) -> Option<std::path::PathBuf> {
+    Some(std::path::PathBuf::from(std::env::var_os("APPDATA")?).join("RustyMSICenter").join(name))
+}
+
+/// Цвета каналов: по строке «#RRGGBB» на канал.
+fn channels_file() -> Option<std::path::PathBuf> { data_file("channels.txt") }
+
+fn load_limit() -> Option<u8> { std::fs::read_to_string(data_file("jrainbow_limit.txt")?).ok()?.trim().parse().ok() }
+
+fn save_limit(limit: u8) {
+    if let Some(path) = data_file("jrainbow_limit.txt").filter(|_| !demo()) {
+        let _ = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(path, limit.to_string()));
+    }
 }
 
 /// Число строк не совпало (другая версия, другие каналы) — не берём, начнём с одного цвета.
