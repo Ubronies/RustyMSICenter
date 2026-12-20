@@ -8,6 +8,7 @@ mod install;
 mod inventory;
 mod log;
 mod msi_center;
+mod msi_sdk;
 mod mystic;
 mod pawnio;
 mod smbus;
@@ -277,6 +278,23 @@ fn main() -> Result<(), slint::PlatformError> {
             }
             std::thread::spawn(move || {
                 hw::snapshot(&found);
+                ui(&w, |a| {
+                    a.set_busy(false);
+                    a.set_log_text(log::recent().into());
+                });
+            });
+        });
+    }
+
+    {
+        let w = app.as_weak();
+        app.on_sdk_query(move || {
+            let w = w.clone();
+            if let Some(a) = w.upgrade() {
+                a.set_busy(true);
+            }
+            std::thread::spawn(move || {
+                msi_sdk::query();
                 ui(&w, |a| {
                     a.set_busy(false);
                     a.set_log_text(log::recent().into());

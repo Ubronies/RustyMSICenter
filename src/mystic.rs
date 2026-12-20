@@ -49,10 +49,10 @@ pub fn probe(bus: &dyn Bus) -> Result<Probe, String> {
     Ok(Probe { board_id: bus.read_byte(ADDR, REG_BOARD_ID)?, signature: bus.read_byte(ADDR, REG_SIGNATURE)? })
 }
 
-/// Только чтение: регистры 0x80..0xFF контроллера, по 16 в строке — для сравнения с тем, что пишет MSI Center.
+/// Только чтение: все регистры 0x00..0xFF контроллера, по 16 в строке — для сравнения с тем, что пишет MSI Center.
 pub fn dump(bus: &dyn Bus) -> Result<Vec<String>, String> {
     let _hold = bus.hold()?;
-    Ok((0x80..=0xF0u8).step_by(16).map(|row| {
+    Ok((0x00..=0xF0u8).step_by(16).map(|row| {
         let bytes: Vec<String> = (row..=row + 15).map(|r| bus.read_byte(ADDR, r).map_or("--".into(), |b| format!("{b:02X}"))).collect();
         format!("{row:02X}: {}", bytes.join(" "))
     }).collect())

@@ -1,6 +1,6 @@
 [package]
 name = "rusty-msi-center"
-version = "0.1.7"
+version = "0.1.8"
 edition = "2024"
 description = "Rusty MSI Center Raywing Edition: подсветка MSI X470 и G.Skill Trident Z RGB"
 license = "GPL-3.0-or-later"
@@ -20,7 +20,7 @@ version = "0.59"
 features = [
     "Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography",
     "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_System_Registry",
-    "Win32_System_Services", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Com",
+    "Win32_System_Services", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Com", "Win32_System_Ole",
     "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Networking_WinHttp",
 ]
 

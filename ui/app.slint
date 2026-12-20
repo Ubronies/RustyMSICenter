@@ -228,6 +228,7 @@ export component App inherits Window {
     callback do-update();
     callback check-update();
     callback snapshot();
+    callback sdk-query();
     callback rescan();
     callback open-log();
     pure callback to-hex(color) -> string;
@@ -459,9 +460,11 @@ export component App inherits Window {
             if root.page == 1: VerticalLayout {
                 vertical-stretch: 1;
                 spacing: Theme.gap;
+                Text { text: "Диагностика"; color: Theme.text; font-family: Theme.display-font; font-size: Theme.title; font-weight: 600; }
                 HorizontalLayout {
                     spacing: 8px;
-                    Text { text: "Диагностика"; color: Theme.text; font-family: Theme.display-font; font-size: Theme.title; font-weight: 600; horizontal-stretch: 1; }
+                    alignment: start;
+                    Button { text: "Спросить MSI SDK"; glyph: "\u{E946}"; enabled: !root.busy; clicked => { root.sdk-query(); } }
                     Button { text: "Снимок контроллера"; glyph: "\u{E722}"; enabled: !root.busy; clicked => { root.snapshot(); } }
                     Button { text: "Искать заново"; glyph: "\u{E72C}"; enabled: !root.busy; clicked => { root.rescan(); } }
                     Button { text: "Открыть лог"; glyph: "\u{E8E5}"; clicked => { root.open-log(); } }

@@ -1,0 +1,190 @@
+//! Опрос официального Mystic Light SDK от MSI — ТОЛЬКО ЧТЕНИЕ, в лог.
+//! SDK говорит со службами MSI Center, поэтому работает, только пока они запущены (и с правами админа).
+//! Нужен, чтобы узнать, как MSI видит адресные разъёмы: сколько светодиодов, какие стили и яркость.
+//! DLL с MSI Center не ставится: берём из официального архива MSI (скачиваем по кнопке, ~1 МБ).
+use crate::log;
+use std::path::{Path, PathBuf};
+use windows_sys::Win32::Foundation::{SysAllocString, SysFreeString, SysStringLen};
+use windows_sys::Win32::System::Com::SAFEARRAY;
+use windows_sys::Win32::System::Ole::{SafeArrayDestroy, SafeArrayGetElement, SafeArrayGetLBound, SafeArrayGetUBound};
+use windows_sys::core::BSTR;
+
+const ZIP_URL: &str = "https://download.msi.com/uti_exe/Mystic_light_SDK.zip";
+const DLL: &str = "MysticLight_SDK_x64.dll";
+
+fn sdk_dir() -> PathBuf { PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join(r"RustyMSICenter\sdk") }
+
+/// Файл с именем `name` (без учёта регистра) в `dir` и ниже, не глубже `depth`.
+fn find_file(dir: &Path, name: &str, depth: u32) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut dirs = Vec::new();
+    for e in entries.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            dirs.push(p);
+        } else if p.file_name().is_some_and(|f| f.to_string_lossy().eq_ignore_ascii_case(name)) {
+            return Some(p);
+        }
+    }
+    if depth == 0 { return None; }
+    dirs.iter().find_map(|d| find_file(d, name, depth - 1))
+}
+
+/// DLL уже есть (своя папка, папки MSI) — путь к ней; иначе скачать архив MSI и распаковать.
+fn dll_path() -> Result<PathBuf, String> {
+    let pf = |v: &str| PathBuf::from(std::env::var_os(v).unwrap_or_default()).join("MSI");
+    for dir in [sdk_dir(), pf("ProgramFiles"), pf("ProgramFiles(x86)")] {
+        if let Some(p) = find_file(&dir, DLL, 6) {
+            return Ok(p);
+        }
+    }
+    log!("  {DLL} нет на диске — скачиваю официальный архив MSI: {ZIP_URL}");
+    let zip = crate::update::https_get(ZIP_URL, |_, _| {})?;
+    std::fs::create_dir_all(sdk_dir()).map_err(|e| e.to_string())?;
+    let zip_path = sdk_dir().join("Mystic_light_SDK.zip");
+    std::fs::write(&zip_path, &zip).map_err(|e| e.to_string())?;
+    let q = |p: &Path| format!("'{}'", p.display().to_string().replace('\'', "''"));
+    let script = format!("Expand-Archive -LiteralPath {} -DestinationPath {} -Force", q(&zip_path), q(&sdk_dir()));
+    let out = std::process::Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output().map_err(|e| format!("PowerShell не запустился: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("архив не распаковался: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    find_file(&sdk_dir(), DLL, 6).ok_or_else(|| format!("в архиве MSI нет {DLL}"))
+}
+
+fn status(code: i32) -> &'static str {
+    match code {
+        0 => "OK",
+        -1 => "ошибка",
+        -2 => "таймаут (службы MSI Center не запущены или нет прав админа)",
+        -3 => "не поддерживается на этой системе",
+        -4 => "SDK не инициализирован",
+        -101 => "неверный аргумент",
+        -102 => "устройство не найдено",
+        -103 => "не поддерживается этим светодиодом",
+        _ => "неизвестный код",
+    }
+}
+
+/// BSTR -> String; освобождает строку.
+unsafe fn take(b: BSTR) -> String {
+    if b.is_null() { return String::new(); }
+    // SAFETY: BSTR от SDK, длина — из SysStringLen
+    let s = unsafe { String::from_utf16_lossy(std::slice::from_raw_parts(b, SysStringLen(b) as usize)) };
+    unsafe { SysFreeString(b) };
+    s
+}
+
+/// SAFEARRAY из BSTR -> строки; уничтожает массив.
+unsafe fn strings(sa: *mut SAFEARRAY) -> Vec<String> {
+    if sa.is_null() { return Vec::new(); }
+    let (mut lo, mut hi) = (0i32, -1i32);
+    // SAFETY: одномерный массив BSTR; GetElement отдаёт копию строки, её освобождает take
+    unsafe {
+        SafeArrayGetLBound(sa, 1, &mut lo);
+        SafeArrayGetUBound(sa, 1, &mut hi);
+        let v = (lo..=hi).map(|i| {
+            let mut b: BSTR = std::ptr::null_mut();
+            SafeArrayGetElement(sa, &i, (&mut b as *mut BSTR).cast());
+            take(b)
+        }).collect();
+        SafeArrayDestroy(sa);
+        v
+    }
+}
+
+/// Записать в лог всё, что SDK знает про устройства и светодиоды. Ничего не меняет.
+pub fn query() {
+    log!("---- Опрос MSI Mystic Light SDK (только чтение)");
+    if crate::demo() {
+        log!("  ДЕМО: SDK не трогаю");
+        return;
+    }
+    let path = match dll_path() {
+        Ok(p) => p,
+        Err(e) => return log!("  SDK не найден: {e}"),
+    };
+    log!("  DLL: {}", path.display());
+    // SAFETY: официальная DLL MSI; сигнатуры — из MysticLight_SDK.h (SimoDax/MSI-mystic-light-tool)
+    unsafe {
+        let lib = match libloading::Library::new(&path) {
+            Ok(l) => l,
+            Err(e) => return log!("  DLL не загрузилась: {e}"),
+        };
+        type Str = *mut BSTR;
+        macro_rules! f {
+            ($name:literal, $t:ty) => {
+                match lib.get::<$t>($name) {
+                    Ok(s) => *s,
+                    Err(e) => return log!("  нет функции {}: {e}", String::from_utf8_lossy($name)),
+                }
+            };
+        }
+        let init = f!(b"MLAPI_Initialize", unsafe extern "C" fn() -> i32);
+        let dev_info = f!(b"MLAPI_GetDeviceInfo", unsafe extern "C" fn(*mut *mut SAFEARRAY, *mut *mut SAFEARRAY) -> i32);
+        let dev_name = f!(b"MLAPI_GetDeviceNameEx", unsafe extern "C" fn(BSTR, u32, Str) -> i32);
+        let led_info = f!(b"MLAPI_GetLedInfo", unsafe extern "C" fn(BSTR, u32, Str, *mut *mut SAFEARRAY) -> i32);
+        let led_names = f!(b"MLAPI_GetLedName", unsafe extern "C" fn(BSTR, *mut *mut SAFEARRAY) -> i32);
+        let color = f!(b"MLAPI_GetLedColor", unsafe extern "C" fn(BSTR, u32, *mut u32, *mut u32, *mut u32) -> i32);
+        let style = f!(b"MLAPI_GetLedStyle", unsafe extern "C" fn(BSTR, u32, Str) -> i32);
+        let bright = f!(b"MLAPI_GetLedBright", unsafe extern "C" fn(BSTR, u32, *mut u32) -> i32);
+        let max_bright = f!(b"MLAPI_GetLedMaxBright", unsafe extern "C" fn(BSTR, u32, *mut u32) -> i32);
+
+        let r = init();
+        log!("  Initialize: {r} ({})", status(r));
+        if r != 0 { return; }
+        let (mut types, mut counts) = (std::ptr::null_mut(), std::ptr::null_mut());
+        let r = dev_info(&mut types, &mut counts);
+        log!("  GetDeviceInfo: {r} ({})", status(r));
+        if r != 0 { return; }
+        let (types, counts) = (strings(types), strings(counts));
+        for (i, t) in types.iter().enumerate() {
+            let count_text = counts.get(i).cloned().unwrap_or_default();
+            log!("  Устройство «{t}», светодиодов/зон: {count_text}");
+            let bt = SysAllocString(crate::winsys::wide(t).as_ptr());
+            let mut names = std::ptr::null_mut();
+            if led_names(bt, &mut names) == 0 {
+                log!("    имена: {}", strings(names).join(" | "));
+            }
+            // число может прийти странным (см. SimoDax#1) — больше 64 не перебираем
+            let n = count_text.trim().parse::<u32>().unwrap_or(16).min(64);
+            for idx in 0..n {
+                let (mut name, mut styles): (BSTR, _) = (std::ptr::null_mut(), std::ptr::null_mut());
+                let r = led_info(bt, idx, &mut name, &mut styles);
+                if r != 0 {
+                    log!("    [{idx}] GetLedInfo: {r} ({})", status(r));
+                    continue;
+                }
+                let (name, styles) = (take(name), strings(styles));
+                let mut dn: BSTR = std::ptr::null_mut();
+                let dname = if dev_name(bt, idx, &mut dn) == 0 { take(dn) } else { String::new() };
+                let (mut cr, mut cg, mut cb) = (0, 0, 0);
+                let col = if color(bt, idx, &mut cr, &mut cg, &mut cb) == 0 { format!("#{cr:02X}{cg:02X}{cb:02X}") } else { "?".into() };
+                let mut st: BSTR = std::ptr::null_mut();
+                let cur = if style(bt, idx, &mut st) == 0 { take(st) } else { "?".into() };
+                let (mut b, mut mb) = (0, 0);
+                let br = if bright(bt, idx, &mut b) == 0 && max_bright(bt, idx, &mut mb) == 0 { format!("{b}/{mb}") } else { "?".into() };
+                log!("    [{idx}] «{name}» ({dname}): стиль {cur}, цвет {col}, яркость {br}; стили: {}", styles.join(", "));
+            }
+            SysFreeString(bt);
+        }
+        // DLL не выгружаем: внутри у неё могут остаться потоки связи со службой
+        std::mem::forget(lib);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_dll_case_insensitive_in_subfolders() {
+        let d = tempfile::tempdir().unwrap();
+        let sub = d.path().join(r"SDK\x64");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("mysticlight_sdk_x64.DLL"), b"").unwrap();
+        assert!(find_file(d.path(), DLL, 6).is_some());
+        assert!(find_file(d.path(), DLL, 0).is_none(), "глубина ограничена");
+    }
+}
