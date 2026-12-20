@@ -92,10 +92,7 @@ fn mode(bus: &dyn Bus, mask: u32, value: u8) -> Result<(), String> {
 /// `commit` — последнее значение 0x8F для адресных разъёмов: MSI Center оставляет там 0xFF, OpenRGB пишет 0x01
 /// (снимки регистров друга, 20.12.2026). Что из этого правильно для X470 M7 — выясняем на железе.
 pub fn set_static(bus: &dyn Bus, zones: &[(u8, u8, u8); 11], digital: (u8, u8, u8), commit: u8) -> Result<(), String> {
-    let p = probe(bus)?;
-    if !p.supported() {
-        return Err(format!("контроллер 0x29 ответил id 0x{:02X}, подпись 0x{:02X} — плата не та, писать не буду", p.board_id, p.signature));
-    }
+    checked(bus)?;
     let _hold = bus.hold()?;
     // эффект держит зоны, пока для его маски не сброшены и режим, и цвет
     mode(bus, ANALOG_ZONES, MODE_RESET)?;
@@ -113,21 +110,8 @@ pub fn set_static(bus: &dyn Bus, zones: &[(u8, u8, u8); 11], digital: (u8, u8, u
 pub enum Finish {
     /// обычный порядок OpenRGB, последнее значение 0x8F — это
     Commit(u8),
-    /// разъёмы «как MSI» (без 84/85/C1/C3/AF из OpenRGB), потом плата по зонам — `set_all_like_msi`
+    /// «Новый»: служебные команды разъёма как в OpenRGB, а цвет — на все зоны, как MSI — `set_all_like_msi`
     AllLikeMsi,
-    /// всё одним цветом, как оставляет MSI Center — `set_one_color`
-    OneColor,
-}
-
-/// Снимок у друга 20.12.2026, когда MSI Center всё красил правильно: 80–83=FF, 84=FE, 8F=FF, 9D=01, 9F=02 —
-/// «статичный» стоит, последним шёл цвет на все зоны. В 0.1.12 после 8F=FF ещё писался режим и зоны платы —
-/// и водянка погасла, кроме трёх фиолетовых диодов (похоже, оборвали передачу по адресной ленте).
-fn msi_like_start(bus: &dyn Bus, fans: (u8, u8, u8)) -> Result<(), String> {
-    mode(bus, 0xFFFF_FFFF, MODE_STATIC)?;
-    command(bus, CMD_DIGITAL_ENABLE, 1)?;
-    command(bus, CMD_DIGITAL_STATIC, 0xFE)?;
-    color(bus, 0xFFFF_FFFF, fans)?;
-    command(bus, CMD_DIGITAL_STATIC, 0xFF)
 }
 
 fn checked(bus: &dyn Bus) -> Result<(), String> {
@@ -137,18 +121,24 @@ fn checked(bus: &dyn Bus) -> Result<(), String> {
     }
 }
 
-/// «Один цвет»: повторяем конечное состояние MSI Center и после 8F=FF ничего не пишем. Плата берёт цвет вентиляторов.
-pub fn set_one_color(bus: &dyn Bus, fans: (u8, u8, u8)) -> Result<(), String> {
-    checked(bus)?;
-    let _hold = bus.hold()?;
-    msi_like_start(bus, fans)
-}
-
-/// «Новый» (0.1.13): как «Один цвет», затем пауза, чтобы лента дописалась, и зоны платы своими цветами.
+/// «Новый» (0.1.14). Прогон у друга 20.12.2026: порядок OpenRGB зажигает водянку, но на каждом вентиляторе тёмные
+/// 3–4 диода; цвет на все зоны (80–83=FF, как MSI) красит вентиляторы целиком, но без 84/85/C1/C3/AF водянка тёмная.
+/// Похоже, первые диоды ленты сидят на битах 0x0700, которых нет в маске адресных зон. Берём лучшее от обоих:
+/// плата в «статичный», служебные команды разъёма, 8F FE → цвет на все зоны → 8F FF, пауза, потом зоны платы.
 pub fn set_all_like_msi(bus: &dyn Bus, zones: &[(u8, u8, u8); 11], fans: (u8, u8, u8)) -> Result<(), String> {
     checked(bus)?;
     let _hold = bus.hold()?;
-    msi_like_start(bus, fans)?;
+    mode(bus, ANALOG_ZONES, MODE_RESET)?;
+    color(bus, ANALOG_ZONES, (0, 0, 0))?;
+    mode(bus, ANALOG_ZONES, MODE_STATIC)?;
+    select(bus, 0)?;
+    for (reg, v) in [(CMD_DIGITAL_ENABLE, 1), (0x84, 0xFE), (0x85, 0), (0xC1, 0), (0xC3, 0), (0xAF, 0)] {
+        command(bus, reg, v)?;
+    }
+    command(bus, CMD_DIGITAL_STATIC, 0xFE)?;
+    color(bus, 0xFFFF_FFFF, fans)?;
+    command(bus, CMD_DIGITAL_STATIC, 0xFF)?;
+    // дать ленте дописаться: в 0.1.12 запись сразу после FF обрывала её
     std::thread::sleep(Duration::from_millis(500));
     for (mask, rgb) in ZONES.iter().zip(zones) {
         color(bus, *mask, *rgb)?;
@@ -183,34 +173,22 @@ mod tests {
     }
 
     #[test]
-    fn like_msi_fans_without_openrgb_extras_then_board_by_zone() {
+    fn new_way_extras_then_all_zone_color_then_board_by_zone() {
         let f = board(0x77);
         let mut zones = [(1, 2, 3); 11];
         zones[0] = (0x11, 0x22, 0x33);
         set_all_like_msi(&f, &zones, (0xFF, 0, 0)).unwrap();
         let w = f.writes.borrow();
         let fe = w.iter().position(|x| x == "29:8F=FE").expect("FE перед цветом");
+        for reg in ["9D=01", "84=FE", "85=00", "C1=00", "C3=00", "AF=00"] {
+            assert_eq!(w[..fe].iter().filter(|x| **x == format!("29:{reg}")).count(), 3, "{reg} до FE");
+        }
         assert_eq!(w[fe..fe + 13], ["29:8F=FE", "29:8F=FE", "29:8F=FE", "29:80=FF", "29:81=FF", "29:82=FF", "29:83=FF",
             "29:88=FF", "29:89=00", "29:8A=00", "29:8F=FF", "29:8F=FF", "29:8F=FF"]);
-        for reg in ["84", "85", "C1", "C3", "AF"] {
-            assert!(!w.iter().any(|x| x.starts_with(&format!("29:{reg}="))), "{reg} не пишем");
-        }
-        assert_eq!(w[..fe].iter().filter(|x| *x == "29:9F=02").count(), 3, "«статичный» до разъёмов");
         assert!(!w[fe..].iter().any(|x| x.starts_with("29:9F=")), "после разъёмов режим не трогаем");
-        // последняя зона (0x0200) — последней, кожух I/O (0x0400) — своим цветом
         assert!(w.ends_with(&["29:80=00".into(), "29:81=02".into(), "29:82=00".into(), "29:83=00".into(),
             "29:88=01".into(), "29:89=02".into(), "29:8A=03".into()]));
         assert!(w.windows(7).any(|x| x == ["29:80=00", "29:81=04", "29:82=00", "29:83=00", "29:88=11", "29:89=22", "29:8A=33"]));
-    }
-
-    #[test]
-    fn one_color_ends_with_ff_like_msi() {
-        let f = board(0x77);
-        set_one_color(&f, (0xFF, 0x10, 0)).unwrap();
-        let w = f.writes.borrow();
-        assert!(w.starts_with(&["29:80=FF".into(), "29:81=FF".into(), "29:82=FF".into(), "29:83=FF".into()]));
-        assert!(w.ends_with(&["29:80=FF".into(), "29:81=FF".into(), "29:82=FF".into(), "29:83=FF".into(),
-            "29:88=FF".into(), "29:89=10".into(), "29:8A=00".into(), "29:8F=FF".into(), "29:8F=FF".into(), "29:8F=FF".into()]));
     }
 
     #[test]
@@ -218,7 +196,6 @@ mod tests {
         let f = board(0x12);
         assert!(set_static(&f, &[(255, 0, 0); 11], (255, 0, 0), 1).is_err());
         assert!(set_all_like_msi(&f, &[(255, 0, 0); 11], (255, 0, 0)).is_err());
-        assert!(set_one_color(&f, (255, 0, 0)).is_err());
         assert!(f.writes.borrow().is_empty());
     }
 

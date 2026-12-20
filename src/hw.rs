@@ -109,8 +109,7 @@ pub fn detect() -> Found {
 pub fn apply(found: &Found, colors: &[Rgb; CHANNELS], limit: u8, blue: u8, finish: mystic::Finish) -> Result<String, String> {
     let how = match finish {
         mystic::Finish::Commit(c) => format!("предел JRAINBOW {limit}, финал 0x8F={c:02X}"),
-        mystic::Finish::AllLikeMsi => "разъёмы как MSI, плата по зонам".into(),
-        mystic::Finish::OneColor => "всё одним цветом вентиляторов, как MSI".into(),
+        mystic::Finish::AllLikeMsi => "новый: команды OpenRGB, цвет на все зоны, плата по зонам".into(),
     };
     let how = format!("{how}, синий JRAINBOW {blue}%");
     log!("Применяю ({how}): {}", colors.iter().map(|&c| hex(c)).collect::<Vec<_>>().join(" "));
@@ -130,7 +129,6 @@ pub fn apply(found: &Found, colors: &[Rgb; CHANNELS], limit: u8, blue: u8, finis
         Some(port) => match SmBus::new(port).and_then(|bus| match finish {
             mystic::Finish::Commit(c) => mystic::set_static(&bus, &zones, digital(fans, limit), c),
             mystic::Finish::AllLikeMsi => mystic::set_all_like_msi(&bus, &zones, fans),
-            mystic::Finish::OneColor => mystic::set_one_color(&bus, fans),
         }) {
             Ok(()) => { log!("  плата: готово"); done.push("плата"); }
             Err(e) => { log!("  плата: {e}"); errors.push(format!("плата: {e}")); }

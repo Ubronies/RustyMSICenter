@@ -405,9 +405,9 @@ fn save_blue(blue: u8) {
     }
 }
 
-/// Варианты «Последняя команда разъёму» по порядку кнопок: старый порядок OpenRGB с 0x8F=FF, «Один цвет», «Новый».
-/// В файле: 0 — «Новый», 2 — «Один цвет», иначе значение 0x8F (1 — бывший «Как OpenRGB», читаем как «Новый»).
-const FINISHES: [mystic::Finish; 3] = [mystic::Finish::Commit(0xFF), mystic::Finish::OneColor, mystic::Finish::AllLikeMsi];
+/// Варианты «Как красить разъём» по порядку кнопок: старый порядок OpenRGB с 0x8F=FF и «Новый».
+/// В файле: 0 — «Новый», иначе значение 0x8F (1 и 2 — бывшие «Как OpenRGB» и «Один цвет», читаем как «Новый»).
+const FINISHES: [mystic::Finish; 2] = [mystic::Finish::Commit(0xFF), mystic::Finish::AllLikeMsi];
 
 fn finish_of(style: i32) -> mystic::Finish { FINISHES[usize::try_from(style).unwrap_or(0).min(FINISHES.len() - 1)] }
 
@@ -415,15 +415,14 @@ fn style_of(f: mystic::Finish) -> i32 { FINISHES.iter().position(|&x| x == f).un
 
 fn load_finish() -> mystic::Finish {
     match data_file("jrainbow_commit.txt").and_then(|p| std::fs::read_to_string(p).ok()).and_then(|s| s.trim().parse::<u8>().ok()) {
-        Some(2) => mystic::Finish::OneColor,
-        Some(c) if c != 0 && c != 1 => mystic::Finish::Commit(c),
+        Some(c) if c > 2 => mystic::Finish::Commit(c),
         // «Новый» — единственный, при котором вентиляторы горели на полную (20.12.2026)
         _ => mystic::Finish::AllLikeMsi,
     }
 }
 
 fn save_finish(f: mystic::Finish) {
-    let v = match f { mystic::Finish::Commit(c) => c, mystic::Finish::AllLikeMsi => 0, mystic::Finish::OneColor => 2 };
+    let v = match f { mystic::Finish::Commit(c) => c, mystic::Finish::AllLikeMsi => 0 };
     if let Some(path) = data_file("jrainbow_commit.txt").filter(|_| !demo()) {
         let _ = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(path, v.to_string()));
     }

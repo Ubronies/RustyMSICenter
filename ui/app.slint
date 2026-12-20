@@ -211,7 +211,7 @@ export component App inherits Window {
     // предел яркости адресного канала JRAINBOW/JCORSAIR, 1..255 (см. hw::digital)
     in-out property <float> digital-limit: 255;
     in-out property <float> digital-blue: 85;
-    in-out property <int> jrainbow-style: 2;
+    in-out property <int> jrainbow-style: 1;
     in property <bool> installed;
     in property <bool> desktop-icon;
     in property <bool> autostart;
@@ -540,11 +540,11 @@ export component App inherits Window {
                             }
                             Label { text: round(root.digital-blue); width: 36px; horizontal-alignment: right; }
                         }
-                        Label { text: "Последняя команда разъёму"; }
+                        Label { text: "Как красить разъём JRAINBOW"; }
                         HorizontalLayout {
                             alignment: start;
                             Segmented {
-                                options: ["Старый", "Один цвет", "Новый"];
+                                options: ["Старый", "Новый"];
                                 segment-width: 110px;
                                 selected <=> root.jrainbow-style;
                             }
