@@ -53,10 +53,25 @@ pub fn mirror(bus: &dyn Bus, addr: u8) -> String {
     (0..16u8).map(|i| bus.read_byte(addr, 0xA0 + i).map_or("--".into(), |b| format!("{b:02X}"))).collect::<Vec<_>>().join(" ")
 }
 
-/// Только чтение: чип ENE повторяет 0x00..0x0F в регистрах 0xA0..0xAF.
+/// Чип ENE повторяет 0x00..0x0F в регистрах 0xA0..0xAF. Все 16 совпали — точно он (только чтение).
+/// У друга на 0x70 совпало 13 из 16 (20.12.2026) — тогда дочитываем имя чипа: у ENE это ASCII вроде
+/// «DIMM_LED-0102». Для этого пишем указатель — только чипу, который и так на 3/4 похож на ENE.
 fn is_ene(bus: &dyn Bus, addr: u8) -> bool {
-    present(bus, addr) && (0..16u8).filter(|&i| bus.read_byte(addr, 0xA0 + i) == Ok(i)).count() > 14
+    if !present(bus, addr) {
+        return false;
+    }
+    match (0..16u8).filter(|&i| bus.read_byte(addr, 0xA0 + i) == Ok(i)).count() {
+        16 => true,
+        12.. => {
+            let r = info(bus, addr);
+            crate::log!("    0x{addr:02X}: почти ENE, имя чипа: {r:?}");
+            r.is_ok_and(|(name, _)| looks_like_name(&name))
+        }
+        _ => false,
+    }
 }
+
+fn looks_like_name(name: &str) -> bool { name.len() >= 8 && name.bytes().all(|b| b.is_ascii_graphic()) }
 
 pub fn find(bus: &dyn Bus) -> Vec<u8> { ADDRESSES.into_iter().filter(|&a| is_ene(bus, a)).collect() }
 
@@ -127,6 +142,14 @@ mod tests {
         // указатель на 0x80F8 (байты наоборот), номер слота, указатель на 0x80F9, адрес << 1
         assert_eq!(&w[..4], ["77:00=wF880", "77:01=00", "77:00=wF980", "77:01=E2"]);
         assert!(w.iter().all(|s| s.starts_with("77:")), "пишем только в 0x77");
+    }
+
+    #[test]
+    fn names_tell_ene_from_noise() {
+        assert!(looks_like_name("DIMM_LED-0102"));
+        assert!(looks_like_name("AUDA0-E6K5-0101"));
+        assert!(!looks_like_name("\u{1}\u{2}"));
+        assert!(!looks_like_name(""));
     }
 
     #[test]

@@ -13,7 +13,7 @@ mod smbus;
 mod update;
 mod winsys;
 
-use slint::{ComponentHandle, Weak};
+use slint::{Color, ComponentHandle, Model, ModelRc, VecModel, Weak};
 use std::sync::{Arc, Mutex};
 
 slint::include_modules!();
@@ -152,6 +152,15 @@ fn main() -> Result<(), slint::PlatformError> {
 
     app.on_to_hex(hex_shared);
     app.set_hex_text(hex_shared(app.get_current()));
+    // каналы: сначала у всех текущий цвет окна
+    let colors = std::rc::Rc::new(VecModel::from(vec![app.get_current(); hw::CHANNELS]));
+    app.set_colors(ModelRc::from(colors.clone()));
+    app.on_recolor(move |chan, c: Color| {
+        match usize::try_from(chan) {
+            Ok(i) => colors.set_row_data(i, c),
+            Err(_) => (0..colors.row_count()).for_each(|i| colors.set_row_data(i, c)),
+        }
+    });
     app.on_parse_hex(|s| parse_hex(&s).unwrap_or(slint::Color::from_argb_u8(0, 0, 0, 0)));
     app.on_open_url(|u| winsys::open(&u));
     app.on_open_log(|| winsys::open(&log::path().display().to_string()));
@@ -192,19 +201,21 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     {
         let (w, found) = (app.as_weak(), found.clone());
-        app.on_apply(move |c, target| {
-            let rgb = (c.red(), c.green(), c.blue());
-            let target = match target { 1 => hw::Target::Board, 2 => hw::Target::Ram, _ => hw::Target::All };
+        app.on_apply(move |colors| {
+            let mut rgb = [(0, 0, 0); hw::CHANNELS];
+            for (slot, c) in rgb.iter_mut().zip(colors.iter()) {
+                *slot = (c.red(), c.green(), c.blue());
+            }
             let (w, found) = (w.clone(), found.lock().unwrap().clone());
             if let Some(a) = w.upgrade() {
                 a.set_busy(true);
                 a.set_status("".into());
             }
             std::thread::spawn(move || {
-                let r = hw::apply(&found, target, rgb);
+                let r = hw::apply(&found, &rgb);
                 ui(&w, move |a| {
                     let bad = r.is_err();
-                    a.set_status(match r { Ok(t) => format!("Готово: {t}"), Err(e) => e }.into());
+                    a.set_status(match r { Ok(t) | Err(t) => t }.into());
                     a.set_status_bad(bad);
                     a.set_busy(false);
                     a.set_log_text(log::recent().into());

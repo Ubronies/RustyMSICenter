@@ -18,6 +18,9 @@ const MODE_RESET: u8 = 0x00;
 const MODE_STATIC: u8 = 0x02;
 /// все обычные (не адресные) зоны: светодиоды платы, логотип, кожух I/O, разъём JRGB
 const ANALOG_ZONES: u32 = 0x07FF;
+/// Обычные зоны по отдельности, в порядке каналов окна. Маски — из раскладки Carbon в OpenRGB:
+/// кожух I/O, Mystic Light 1–4, логотип 1–2, JRGB1 и три бита без имени (у M7 AC — что-то своё, проверяем).
+pub const ZONES: [u32; 9] = [0x0400, 0x0002, 0x0004, 0x0008, 0x0010, 0x0020, 0x0040, 0x0001, 0x0380];
 /// адресные разъёмы JRAINBOW/JCORSAIR: у них свой движок эффектов
 const DIGITAL_ZONES: u32 = 0xFFFF_F800;
 const CMD_DIGITAL_ENABLE: u8 = 0x9D;
@@ -73,8 +76,9 @@ fn mode(bus: &dyn Bus, mask: u32, value: u8) -> Result<(), String> {
     command(bus, CMD_MODE, value)
 }
 
-/// Один цвет на все зоны платы. Порядок как в OpenRGB: снять эффект, включить «статичный», дать цвет.
-pub fn set_static(bus: &dyn Bus, rgb: (u8, u8, u8)) -> Result<(), String> {
+/// Статичный цвет: каждой обычной зоне свой (по ZONES), адресным разъёмам — `digital`.
+/// Порядок как в OpenRGB: снять эффект, включить «статичный», дать цвета.
+pub fn set_static(bus: &dyn Bus, zones: &[(u8, u8, u8); 9], digital: (u8, u8, u8)) -> Result<(), String> {
     let p = probe(bus)?;
     if !p.supported() {
         return Err(format!("контроллер 0x29 ответил id 0x{:02X}, подпись 0x{:02X} — плата не та, писать не буду", p.board_id, p.signature));
@@ -84,9 +88,11 @@ pub fn set_static(bus: &dyn Bus, rgb: (u8, u8, u8)) -> Result<(), String> {
     mode(bus, ANALOG_ZONES, MODE_RESET)?;
     color(bus, ANALOG_ZONES, (0, 0, 0))?;
     mode(bus, ANALOG_ZONES, MODE_STATIC)?;
-    color(bus, ANALOG_ZONES, rgb)?;
-    // общий сброс гасит и адресные разъёмы — даём им тот же цвет (OpenRGB SetJRainbowMode, STATIC)
-    jrainbow_static(bus, rgb)
+    for (mask, rgb) in ZONES.iter().zip(zones) {
+        color(bus, *mask, *rgb)?;
+    }
+    // общий сброс гасит и адресные разъёмы — красим их тоже (OpenRGB SetJRainbowMode, STATIC)
+    jrainbow_static(bus, digital)
 }
 
 fn jrainbow_static(bus: &dyn Bus, rgb: (u8, u8, u8)) -> Result<(), String> {
@@ -118,20 +124,25 @@ mod tests {
     #[test]
     fn unknown_board_is_never_written() {
         let f = board(0x12);
-        assert!(set_static(&f, (255, 0, 0)).is_err());
+        assert!(set_static(&f, &[(255, 0, 0); 9], (255, 0, 0)).is_err());
         assert!(f.writes.borrow().is_empty());
     }
 
     #[test]
-    fn static_color_ends_with_blue_on_all_zones() {
+    fn each_zone_gets_its_own_color() {
         let f = board(0x77);
-        set_static(&f, (0xE0, 0x26, 0x2F)).unwrap();
+        let mut zones = [(0xE0, 0x26, 0x2F); 9];
+        zones[0] = (0x11, 0x22, 0x33); // кожух I/O — свой цвет
+        set_static(&f, &zones, (0x5A, 0xD1, 0xFF)).unwrap();
         let w = f.writes.borrow();
-        // обычные зоны: маска 0x07FF, R, G и синий байт, который применяет цвет
-        let analog = ["29:80=FF", "29:81=07", "29:82=00", "29:83=00", "29:88=E0", "29:89=26", "29:8A=2F"];
-        assert!(w.windows(7).any(|x| x == analog));
-        // адресные разъёмы: тот же цвет с маской 0xFFFFF800, в конце — фиксация статичного режима
-        let digital = ["29:80=00", "29:81=F8", "29:82=FF", "29:83=FF", "29:88=E0", "29:89=26", "29:8A=2F"];
+        // кожух I/O: маска 0x0400, R, G и синий байт, который применяет цвет
+        let io = ["29:80=00", "29:81=04", "29:82=00", "29:83=00", "29:88=11", "29:89=22", "29:8A=33"];
+        assert!(w.windows(7).any(|x| x == io));
+        // логотип 1 (0x0020) — общий цвет
+        let logo = ["29:80=20", "29:81=00", "29:82=00", "29:83=00", "29:88=E0", "29:89=26", "29:8A=2F"];
+        assert!(w.windows(7).any(|x| x == logo));
+        // адресные разъёмы: свой цвет с маской 0xFFFFF800, в конце — фиксация статичного режима
+        let digital = ["29:80=00", "29:81=F8", "29:82=FF", "29:83=FF", "29:88=5A", "29:89=D1", "29:8A=FF"];
         assert_eq!(w.windows(7).filter(|x| *x == digital).count(), 2);
         assert_eq!(&w[w.len() - 3..], ["29:8F=01", "29:8F=01", "29:8F=01"]);
         // режим «статичный» отправлен трижды

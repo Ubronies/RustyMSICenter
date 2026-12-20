@@ -2,7 +2,7 @@
 // Главный элемент — схема платы и планок, которая светится выбранным цветом там, куда он пойдёт.
 
 import { Theme } from "theme.slint";
-import { Card, Label, Caption, Heading, Icon, Segmented, Slider, Button, InfoBar, Field } from "controls.slint";
+import { Card, Label, Caption, Heading, Icon, Slider, Button, InfoBar, Field } from "controls.slint";
 import { AboutPage } from "about.slint";
 
 component NavItem inherits Rectangle {
@@ -80,9 +80,8 @@ component Glow inherits Rectangle {
 // Схема X470 Gaming M7 AC сверху: кожух I/O и полоса светодиодов у слотов памяти светятся,
 // четыре Trident Z — тоже. Пропорции условные, узнаваемость важнее точности.
 component Rig inherits Rectangle {
-    in property <color> lit;
-    in property <bool> board-on;
-    in property <bool> ram-on;
+    // цвета каналов по порядку списка: 0 кожух I/O, 1–4 зоны платы, …, 10 память
+    in property <[color]> colors;
     property <length> u: min(self.width / 100, self.height / 110);
     Rectangle {
         width: 100 * root.u;
@@ -93,7 +92,7 @@ component Rig inherits Rectangle {
         border-color: Theme.board-line;
         // кожух I/O с подсветкой по краю
         Rectangle { x: 5 * root.u; y: 5 * root.u; width: 18 * root.u; height: 40 * root.u; border-radius: 1.5 * root.u; background: Theme.part; }
-        Glow { x: 22 * root.u; y: 7 * root.u; width: 1.2 * root.u; height: 36 * root.u; border-radius: 0.6 * root.u; lit: root.lit; on: root.board-on; }
+        Glow { x: 22 * root.u; y: 7 * root.u; width: 1.2 * root.u; height: 36 * root.u; border-radius: 0.6 * root.u; lit: root.colors[0]; on: true; }
         // сокет процессора
         Rectangle {
             x: 31 * root.u; y: 14 * root.u; width: 24 * root.u; height: 24 * root.u; border-radius: 1.5 * root.u;
@@ -106,17 +105,55 @@ component Rig inherits Rectangle {
         // четыре планки Trident Z: светится вся верхняя грань
         for i in 4: Glow {
             x: (64 + i * 6) * root.u; y: 6 * root.u; width: 3 * root.u; height: 50 * root.u; border-radius: 1 * root.u;
-            lit: root.lit; on: root.ram-on;
+            lit: root.colors[10]; on: true;
         }
-        // восемь светодиодов платы за слотами памяти
+        // восемь светодиодов платы за слотами памяти: по два на зону 1–4 (условно)
         for i in 8: Glow {
             x: 92 * root.u; y: (8 + i * 6) * root.u; width: 2 * root.u; height: 2 * root.u; border-radius: 1 * root.u;
-            lit: root.lit; on: root.board-on;
+            lit: root.colors[1 + floor(i / 2)]; on: true;
         }
         // слоты PCIe и радиатор чипсета
         for i in 3: Rectangle { x: 6 * root.u; y: (62 + i * 14) * root.u; width: 54 * root.u; height: 2.4 * root.u; border-radius: 1 * root.u; background: Theme.part; }
         Rectangle { x: 66 * root.u; y: 70 * root.u; width: 24 * root.u; height: 22 * root.u; border-radius: 2 * root.u; background: Theme.part; }
     }
+}
+
+// Канал подсветки в списке: точка его цвета и название; выбранный — с красной чертой, как в меню.
+component ChannelRow inherits Rectangle {
+    in property <color> tint;
+    in property <string> text;
+    in property <bool> selected;
+    callback clicked;
+    height: 28px;
+    border-radius: Theme.radius-control;
+    background: selected ? Theme.selected : area.has-hover ? Theme.subtle : transparent;
+    accessible-role: button;
+    accessible-label: text;
+    accessible-action-default => { clicked(); }
+    Rectangle {
+        x: 0;
+        width: 3px;
+        height: root.selected ? 14px : 0;
+        border-radius: 1.5px;
+        background: Theme.accent;
+        animate height { duration: Theme.quick; easing: ease-out; }
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        spacing: 10px;
+        Rectangle {
+            width: 12px;
+            height: 12px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 6px;
+            background: root.tint;
+            border-width: 1px;
+            border-color: Theme.control-stroke;
+            animate background { duration: Theme.quick; }
+        }
+        Label { text: root.text; font-weight: root.selected ? 600 : 400; vertical-alignment: center; }
+    }
+    area := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
 component DeviceLine inherits HorizontalLayout {
@@ -154,7 +191,9 @@ export component App inherits Window {
     in-out property <float> sat: 88;
     in-out property <float> val: 100;
     out property <color> current: hsv(hue, sat / 100, val / 100);
-    in-out property <int> target: 0; // 0 всё, 1 плата, 2 память
+    // цвет каждого канала (порядок — как в списке «Каналы»); модель задаёт Rust
+    in property <[color]> colors;
+    in-out property <int> chan: -1; // -1 — все каналы сразу
 
     in property <string> board-state: "wait";
     in property <string> board-text: "Ищу…";
@@ -171,7 +210,9 @@ export component App inherits Window {
     in property <string> log-text;
     in property <string> log-path;
 
-    callback apply(color, int);
+    callback apply([color]);
+    // ползунки сдвинули цвет: Rust кладёт его в канал chan (или во все при -1)
+    callback recolor(int, color);
     callback close-msi();
     callback open-url(string);
     callback do-update();
@@ -192,7 +233,10 @@ export component App inherits Window {
     // поле HEX внутри страницы (условный элемент) — по id не достать, поэтому общее свойство
     // Rust задаёт его сразу после подключения to-hex: init окна срабатывает раньше, чем callback готов
     in-out property <string> hex-text;
-    changed current => { root.hex-text = root.to-hex(root.current); }
+    changed current => {
+        root.hex-text = root.to-hex(root.current);
+        root.recolor(root.chan, root.current);
+    }
     changed win10 => { Theme.win10 = root.win10; }
 
     HorizontalLayout {
@@ -263,16 +307,39 @@ export component App inherits Window {
                     spacing: Theme.gap;
                     Card {
                         horizontal-stretch: 1;
-                        VerticalLayout {
+                        HorizontalLayout {
                             padding: Theme.pad;
-                            spacing: 10px;
+                            spacing: Theme.gap;
                             Rig {
-                                vertical-stretch: 1;
-                                lit: root.current;
-                                board-on: root.target != 2;
-                                ram-on: root.target != 1;
+                                horizontal-stretch: 1;
+                                colors: root.colors;
                             }
-                            Caption { text: "X470 Gaming M7 AC и G.Skill Trident Z RGB. Светится то, что поменяется."; color: Theme.tertiary; horizontal-alignment: center; }
+                            VerticalLayout {
+                                width: 200px;
+                                spacing: 2px;
+                                Heading { text: "Каналы"; }
+                                Rectangle { height: 6px; }
+                                ChannelRow {
+                                    text: "Все сразу";
+                                    tint: root.current;
+                                    selected: root.chan == -1;
+                                    clicked => { root.chan = -1; }
+                                }
+                                for name[i] in [
+                                    "Кожух I/O", "Зона платы 1", "Зона платы 2", "Зона платы 3", "Зона платы 4",
+                                    "Логотип 1", "Логотип 2", "JRGB", "Прочее на плате", "JRAINBOW / JCORSAIR", "Память"
+                                ]: ChannelRow {
+                                    text: name;
+                                    tint: root.colors[i];
+                                    selected: root.chan == i;
+                                    clicked => {
+                                        root.chan = i;
+                                        root.set-color(root.colors[i]);
+                                    }
+                                }
+                                Rectangle { vertical-stretch: 1; }
+                                Caption { text: "Названия зон условные: что где светится, покажет железо."; color: Theme.tertiary; wrap: word-wrap; }
+                            }
                         }
                     }
                     Card {
@@ -280,13 +347,7 @@ export component App inherits Window {
                         VerticalLayout {
                             padding: Theme.pad;
                             spacing: 14px;
-                            Heading { text: "Что красим"; }
-                            Segmented {
-                                options: ["Всё", "Плату", "Память"];
-                                segment-width: 98px;
-                                selected <=> root.target;
-                            }
-                            Heading { text: "Цвет"; }
+                            Heading { text: root.chan == -1 ? "Цвет для всех каналов" : "Цвет канала"; }
                             HorizontalLayout {
                                 spacing: 6px;
                                 alignment: start;
@@ -359,7 +420,7 @@ export component App inherits Window {
                                 text: root.busy ? "Применяю…" : "Применить";
                                 primary: true;
                                 enabled: !root.busy;
-                                clicked => { root.apply(root.current, root.target); }
+                                clicked => { root.apply(root.colors); }
                             }
                             Caption {
                                 text: root.status;

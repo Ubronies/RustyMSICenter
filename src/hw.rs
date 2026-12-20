@@ -4,12 +4,19 @@ use crate::{ene, log, mystic, pawnio};
 
 pub type Rgb = (u8, u8, u8);
 
-#[derive(Clone, Copy, PartialEq)]
-pub enum Target {
-    All,
-    Board,
-    Ram,
+/// Каналы окна по порядку: 9 обычных зон платы (mystic::ZONES), адресные разъёмы, память.
+pub const CHANNELS: usize = 11;
+const DIGITAL: usize = 9;
+const RAM: usize = 10;
+
+/// Светодиоды светят линейно, глаз видит иначе: 17% синего в «красном» давали розовый (20.12.2026).
+/// Гамма 2.2 — как у экрана, тогда цвет на железе похож на цвет в окне.
+fn gamma((r, g, b): Rgb) -> Rgb {
+    let f = |v: u8| ((v as f32 / 255.0).powf(2.2) * 255.0).round() as u8;
+    (f(r), f(g), f(b))
 }
+
+fn hex((r, g, b): Rgb) -> String { format!("#{r:02X}{g:02X}{b:02X}") }
 
 /// Что нашли; строки — для карточек в окне.
 #[derive(Default, Clone)]
@@ -87,32 +94,30 @@ pub fn detect() -> Found {
     f
 }
 
-/// Применить цвет; в ответе — короткий итог для окна (подробности в логе).
-pub fn apply(found: &Found, target: Target, rgb: Rgb) -> Result<String, String> {
-    let hex = format!("#{:02X}{:02X}{:02X}", rgb.0, rgb.1, rgb.2);
-    log!("Применяю {hex}: {}", match target { Target::All => "всё", Target::Board => "плата", Target::Ram => "память" });
+/// Применить цвета каналов; в ответе — короткий итог для окна (подробности в логе).
+pub fn apply(found: &Found, colors: &[Rgb; CHANNELS]) -> Result<String, String> {
+    log!("Применяю: {}", colors.iter().map(|&c| hex(c)).collect::<Vec<_>>().join(" "));
     if crate::demo() {
         std::thread::sleep(std::time::Duration::from_millis(800));
-        return Ok(format!("{hex} — демо, железо не трогал"));
+        return Ok("Демо: железо не трогал".into());
     }
+    let hw: Vec<Rgb> = colors.iter().map(|&c| gamma(c)).collect();
+    log!("  после гаммы: {}", hw.iter().map(|&c| hex(c)).collect::<Vec<_>>().join(" "));
+    let zones: [Rgb; 9] = hw[..9].try_into().unwrap();
     let mut done = Vec::new();
     let mut errors = Vec::new();
-    if target != Target::Ram {
-        match found.board_port {
-            Some(port) => match SmBus::new(port).and_then(|bus| mystic::set_static(&bus, rgb)) {
-                Ok(()) => { log!("  плата: готово"); done.push("плата"); }
-                Err(e) => { log!("  плата: {e}"); errors.push(format!("плата: {e}")); }
-            },
-            None => errors.push("плата: контроллер не найден".into()),
-        }
+    match found.board_port {
+        Some(port) => match SmBus::new(port).and_then(|bus| mystic::set_static(&bus, &zones, hw[DIGITAL])) {
+            Ok(()) => { log!("  плата: готово"); done.push("плата"); }
+            Err(e) => { log!("  плата: {e}"); errors.push(format!("плата: {e}")); }
+        },
+        None => errors.push("плата: контроллер не найден".into()),
     }
-    if target != Target::Board {
-        match ram(rgb) {
-            Ok(n) => { log!("  память: готово, планок {n}"); done.push("память"); }
-            Err(e) => { log!("  память: {e}"); errors.push(format!("память: {e}")); }
-        }
+    match ram(hw[RAM]) {
+        Ok(n) => { log!("  память: готово, планок {n}"); done.push("память"); }
+        Err(e) => { log!("  память: {e}"); errors.push(format!("память: {e}")); }
     }
-    if errors.is_empty() { Ok(format!("{hex} — {}", done.join(" и "))) } else { Err(errors.join("; ")) }
+    if errors.is_empty() { Ok(format!("Готово: {}", done.join(" и "))) } else { Err(errors.join("; ")) }
 }
 
 fn ram(rgb: Rgb) -> Result<usize, String> {
@@ -131,4 +136,18 @@ fn ram(rgb: Rgb) -> Result<usize, String> {
         ene::set_static(&bus, a, rgb)?;
     }
     Ok(found.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::gamma;
+
+    #[test]
+    fn gamma_keeps_ends_and_darkens_tints() {
+        assert_eq!(gamma((255, 0, 0)), (255, 0, 0));
+        // «красный» #FF1A2B: примеси зелёного и синего почти исчезают — не розовый
+        let (r, g, b) = gamma((0xFF, 0x1A, 0x2B));
+        assert_eq!(r, 255);
+        assert!(g <= 2 && b <= 6, "{g} {b}");
+    }
 }
