@@ -18,6 +18,10 @@ const MODE_RESET: u8 = 0x00;
 const MODE_STATIC: u8 = 0x02;
 /// все обычные (не адресные) зоны: светодиоды платы, логотип, кожух I/O, разъём JRGB
 const ANALOG_ZONES: u32 = 0x07FF;
+/// адресные разъёмы JRAINBOW/JCORSAIR: у них свой движок эффектов
+const DIGITAL_ZONES: u32 = 0xFFFF_F800;
+const CMD_DIGITAL_ENABLE: u8 = 0x9D;
+const CMD_DIGITAL_STATIC: u8 = 0x8F;
 const DELAY: Duration = Duration::from_millis(30);
 
 /// Номер платы в контроллере: 0x78 — Carbon (проверен в OpenRGB), 0x77 — ждём у M7 AC.
@@ -80,7 +84,23 @@ pub fn set_static(bus: &dyn Bus, rgb: (u8, u8, u8)) -> Result<(), String> {
     mode(bus, ANALOG_ZONES, MODE_RESET)?;
     color(bus, ANALOG_ZONES, (0, 0, 0))?;
     mode(bus, ANALOG_ZONES, MODE_STATIC)?;
-    color(bus, ANALOG_ZONES, rgb)
+    color(bus, ANALOG_ZONES, rgb)?;
+    // общий сброс гасит и адресные разъёмы — даём им тот же цвет (OpenRGB SetJRainbowMode, STATIC)
+    jrainbow_static(bus, rgb)
+}
+
+fn jrainbow_static(bus: &dyn Bus, rgb: (u8, u8, u8)) -> Result<(), String> {
+    select(bus, 0)?;
+    for (reg, v) in [(CMD_DIGITAL_ENABLE, 1), (0x84, 0xFE), (0x85, 0), (0xC1, 0), (0xC3, 0), (0xAF, 0)] {
+        command(bus, reg, v)?;
+    }
+    color(bus, DIGITAL_ZONES, rgb)?;
+    select(bus, 0)?;
+    // цвет передаём только с маской адресных зон, чтобы не затереть обычные
+    command(bus, CMD_DIGITAL_STATIC, 0xFE)?;
+    color(bus, DIGITAL_ZONES, rgb)?;
+    select(bus, 0)?;
+    command(bus, CMD_DIGITAL_STATIC, 1)
 }
 
 #[cfg(test)]
@@ -107,8 +127,13 @@ mod tests {
         let f = board(0x77);
         set_static(&f, (0xE0, 0x26, 0x2F)).unwrap();
         let w = f.writes.borrow();
-        // последняя запись — зоны 0x07FF, R, G и синий байт, который применяет цвет
-        assert_eq!(&w[w.len() - 7..], ["29:80=FF", "29:81=07", "29:82=00", "29:83=00", "29:88=E0", "29:89=26", "29:8A=2F"]);
+        // обычные зоны: маска 0x07FF, R, G и синий байт, который применяет цвет
+        let analog = ["29:80=FF", "29:81=07", "29:82=00", "29:83=00", "29:88=E0", "29:89=26", "29:8A=2F"];
+        assert!(w.windows(7).any(|x| x == analog));
+        // адресные разъёмы: тот же цвет с маской 0xFFFFF800, в конце — фиксация статичного режима
+        let digital = ["29:80=00", "29:81=F8", "29:82=FF", "29:83=FF", "29:88=E0", "29:89=26", "29:8A=2F"];
+        assert_eq!(w.windows(7).filter(|x| *x == digital).count(), 2);
+        assert_eq!(&w[w.len() - 3..], ["29:8F=01", "29:8F=01", "29:8F=01"]);
         // режим «статичный» отправлен трижды
         assert_eq!(w.iter().filter(|s| *s == "29:9F=02").count(), 3);
     }

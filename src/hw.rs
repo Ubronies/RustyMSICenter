@@ -1,5 +1,5 @@
 //! Поиск железа и применение цвета: связывает шину, плату и планки, всё пишет в лог.
-use crate::smbus::{Bus, SmBus};
+use crate::smbus::SmBus;
 use crate::{ene, log, mystic, pawnio};
 
 pub type Rgb = (u8, u8, u8);
@@ -57,9 +57,13 @@ pub fn detect() -> Found {
             }
             Err(e) => log!("  0x29: не отвечает ({e})"),
         }
-        // всю шину не сканируем: чтение незнакомых чипов (тактовый генератор, VRM) бывает небезопасно
-        let present: Vec<String> = ene::ADDRESSES.into_iter().filter(|&a| bus.present(a)).map(|a| format!("0x{a:02X}")).collect();
-        log!("  отвечают на 0x70–0x77: {}", if present.is_empty() { "никто".into() } else { present.join(" ") });
+        // всю шину не сканируем: чтение незнакомых чипов (тактовый генератор, VRM) бывает небезопасно;
+        // только адреса, где бывают планки (список OpenRGB)
+        let present: Vec<u8> = ene::ADDRESSES.into_iter().filter(|&a| ene::present(&bus, a)).collect();
+        log!("  адреса планок: отвечают {}", if present.is_empty() { "никто".into() } else { present.iter().map(|a| format!("0x{a:02X}")).collect::<Vec<_>>().join(" ") });
+        for &a in &present {
+            log!("    0x{a:02X}: регистры A0–AF = {}", ene::mirror(&bus, a));
+        }
         if port == 0 {
             f.ram = ene::find(&bus);
             for &a in &f.ram {
@@ -68,7 +72,7 @@ pub fn detect() -> Found {
                     Err(e) => log!("  ENE 0x{a:02X}: {e}"),
                 }
             }
-            f.ram_boot = !f.ram.iter().any(|&a| a != 0x77) && bus.present(0x77);
+            f.ram_boot = !f.ram.iter().any(|&a| a != 0x77) && ene::present(&bus, 0x77);
         }
     }
     if f.board_text.is_empty() {
@@ -114,7 +118,7 @@ pub fn apply(found: &Found, target: Target, rgb: Rgb) -> Result<String, String> 
 fn ram(rgb: Rgb) -> Result<usize, String> {
     let bus = SmBus::new(0)?;
     let mut found = ene::find(&bus);
-    if !found.iter().any(|&a| a != 0x77) && bus.present(0x77) {
+    if !found.iter().any(|&a| a != 0x77) && ene::present(&bus, 0x77) {
         for line in ene::remap(&bus)? {
             log!("  перенумерация планок: {line}");
         }

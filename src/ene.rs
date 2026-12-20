@@ -3,11 +3,12 @@
 //! (ENESMBusController, GPL-2.0+; копии в notes/). Регистры адресуются указателем: задать, потом читать/писать.
 use crate::smbus::Bus;
 
-/// После холодного старта все планки сидят на 0x77; разводим их по 0x70–0x76 (как OpenRGB).
+/// После холодного старта все планки сидят на 0x77; разводим их по свободным адресам (как OpenRGB).
 const BOOT_ADDR: u8 = 0x77;
-const FREE: [u8; 7] = [0x70, 0x71, 0x72, 0x73, 0x74, 0x75, 0x76];
-/// SPD-чипы живут на 0x50–0x57 — их не трогаем никогда.
-pub const ADDRESSES: [u8; 8] = [0x70, 0x71, 0x72, 0x73, 0x74, 0x75, 0x76, 0x77];
+const FREE: [u8; 15] = [0x70, 0x71, 0x72, 0x73, 0x74, 0x75, 0x76, 0x4F, 0x66, 0x67, 0x39, 0x3A, 0x3B, 0x3C, 0x3D];
+/// Где планки бывают: 0x70–0x77 и адреса, куда их переносят чужие программы (MSI Center, Aura).
+/// Список — из OpenRGB. SPD-чипы живут на 0x50–0x57 — их не трогаем никогда.
+pub const ADDRESSES: [u8; 16] = [0x70, 0x71, 0x72, 0x73, 0x74, 0x75, 0x76, 0x77, 0x4F, 0x66, 0x67, 0x39, 0x3A, 0x3B, 0x3C, 0x3D];
 const V2_NAMES: [&str; 4] = ["AUDA0-E6K5-0101", "AUMA0-E6K5-0104", "AUMA0-E6K5-0105", "AUMA0-E6K5-0106"];
 
 const REG_NAME: u16 = 0x1000;
@@ -44,9 +45,17 @@ fn write_block(bus: &dyn Bus, addr: u8, reg: u16, data: &[u8]) -> Result<(), Str
     bus.write_block(addr, 0x03, data)
 }
 
+/// Отвечает ли кто-то: приём байта, а если нет — чтение регистра 0 (так проверяет OpenRGB).
+pub fn present(bus: &dyn Bus, addr: u8) -> bool { bus.present(addr) || bus.read_byte(addr, 0x00).is_ok() }
+
+/// Регистры 0xA0..0xAF как есть — для лога: у ENE там 00 01 02 … 0F.
+pub fn mirror(bus: &dyn Bus, addr: u8) -> String {
+    (0..16u8).map(|i| bus.read_byte(addr, 0xA0 + i).map_or("--".into(), |b| format!("{b:02X}"))).collect::<Vec<_>>().join(" ")
+}
+
 /// Только чтение: чип ENE повторяет 0x00..0x0F в регистрах 0xA0..0xAF.
 fn is_ene(bus: &dyn Bus, addr: u8) -> bool {
-    bus.present(addr) && (0..16u8).filter(|&i| bus.read_byte(addr, 0xA0 + i) == Ok(i)).count() > 14
+    present(bus, addr) && (0..16u8).filter(|&i| bus.read_byte(addr, 0xA0 + i) == Ok(i)).count() > 14
 }
 
 pub fn find(bus: &dyn Bus) -> Vec<u8> { ADDRESSES.into_iter().filter(|&a| is_ene(bus, a)).collect() }
@@ -54,7 +63,7 @@ pub fn find(bus: &dyn Bus) -> Vec<u8> { ADDRESSES.into_iter().filter(|&a| is_ene
 /// Развести планки с 0x77 по свободным адресам. Пишет только в 0x77; возвращает, что сделано.
 pub fn remap(bus: &dyn Bus) -> Result<Vec<String>, String> {
     let mut done = Vec::new();
-    let mut free = FREE.into_iter().filter(|&a| !bus.present(a));
+    let mut free = FREE.into_iter().filter(|&a| !present(bus, a));
     for slot in 0..8u8 {
         if !bus.present(BOOT_ADDR) {
             break;
@@ -112,7 +121,7 @@ mod tests {
         // 0x70 уже занят чем-то, планки — на 0x77
         let f = Fake { present: vec![0x70, 0x77], ..Default::default() };
         let done = remap(&f).unwrap();
-        assert_eq!(done.len(), 6); // пока 0x77 отвечает, раздаём оставшиеся 0x71–0x76 по слотам
+        assert_eq!(done.len(), 8); // пока 0x77 отвечает, раздаём свободные адреса всем 8 слотам
         assert_eq!(done[0], "слот 0 → 0x71");
         let w = f.writes.borrow();
         // указатель на 0x80F8 (байты наоборот), номер слота, указатель на 0x80F9, адрес << 1

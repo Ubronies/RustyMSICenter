@@ -1,6 +1,6 @@
 [package]
 name = "rusty-msi-center"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Rusty MSI Center Raywing Edition: подсветка MSI X470 и G.Skill Trident Z RGB"
 license = "GPL-3.0-or-later"

@@ -8,9 +8,9 @@ use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, Term
 
 /// Части имён служб и процессов MSI Center / Dragon Center / Mystic Light (в нижнем регистре).
 /// shortcut: список по памяти и OpenRGB-форумам; точные имена у друга покажет лог — дописать сюда.
-const MARKS: [&str; 10] = [
+const MARKS: [&str; 11] = [
     "msi.central", "msi central", "msi_central", "msi center", "msi_center", "msi.center",
-    "mystic", "ledkeeper", "lightkeeper", "dragon center",
+    "mystic", "ledkeeper", "lightkeeper", "dragon center", "msi_case",
 ];
 
 pub fn is_msi(name: &str) -> bool {
@@ -130,7 +130,7 @@ mod tests {
 
     #[test]
     fn recognizes_msi_names_only() {
-        for n in ["MSI.CentralServer.exe", "Mystic_Light_Service", "LEDKeeper2.exe", "MSI Center", "MSI_Central_Service"] {
+        for n in ["MSI.CentralServer.exe", "Mystic_Light_Service", "MSI_Case_Service", "LEDKeeper2.exe", "MSI Center", "MSI_Central_Service"] {
             assert!(is_msi(n), "{n}");
         }
         for n in ["svchost.exe", "explorer.exe", "MsiExec.exe", "AudioSrv"] {
