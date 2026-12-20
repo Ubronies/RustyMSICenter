@@ -80,7 +80,7 @@ component Glow inherits Rectangle {
 // Схема X470 Gaming M7 AC сверху: кожух I/O и полоса светодиодов у слотов памяти светятся,
 // четыре Trident Z — тоже. Пропорции условные, узнаваемость важнее точности.
 component Rig inherits Rectangle {
-    // цвета каналов по порядку списка: 0 кожух I/O, 1–4 зоны платы, …, 10 память
+    // цвета каналов по порядку списка: 0 кожух I/O, 1–4 зоны платы, …, 12 память
     in property <[color]> colors;
     property <length> u: min(self.width / 100, self.height / 110);
     Rectangle {
@@ -105,7 +105,7 @@ component Rig inherits Rectangle {
         // четыре планки Trident Z: светится вся верхняя грань
         for i in 4: Glow {
             x: (64 + i * 6) * root.u; y: 6 * root.u; width: 3 * root.u; height: 50 * root.u; border-radius: 1 * root.u;
-            lit: root.colors[10]; on: true;
+            lit: root.colors[12]; on: true;
         }
         // восемь светодиодов платы за слотами памяти: по два на зону 1–4 (условно)
         for i in 8: Glow {
@@ -124,7 +124,7 @@ component ChannelRow inherits Rectangle {
     in property <string> text;
     in property <bool> selected;
     callback clicked;
-    height: 28px;
+    height: 26px;
     border-radius: Theme.radius-control;
     background: selected ? Theme.selected : area.has-hover ? Theme.subtle : transparent;
     accessible-role: button;
@@ -318,7 +318,6 @@ export component App inherits Window {
                                 width: 200px;
                                 spacing: 2px;
                                 Heading { text: "Каналы"; }
-                                Rectangle { height: 6px; }
                                 ChannelRow {
                                     text: "Все сразу";
                                     tint: root.current;
@@ -326,8 +325,9 @@ export component App inherits Window {
                                     clicked => { root.chan = -1; }
                                 }
                                 for name[i] in [
-                                    "Кожух I/O", "Зона платы 1", "Зона платы 2", "Зона платы 3", "Зона платы 4",
-                                    "Логотип 1", "Логотип 2", "JRGB", "Прочее на плате", "JRAINBOW / JCORSAIR", "Память"
+                                    "Кожух I/O, верх", "Зона платы 1", "Зона платы 2", "Зона платы 3", "Зона платы 4",
+                                    "Боковой светодиод", "Зона 0x0040", "JRGB", "Прочее A", "Прочее B", "Прочее C",
+                                    "JRAINBOW / JCORSAIR", "Память"
                                 ]: ChannelRow {
                                     text: name;
                                     tint: root.colors[i];

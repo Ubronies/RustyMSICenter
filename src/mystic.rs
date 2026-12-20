@@ -18,9 +18,11 @@ const MODE_RESET: u8 = 0x00;
 const MODE_STATIC: u8 = 0x02;
 /// все обычные (не адресные) зоны: светодиоды платы, логотип, кожух I/O, разъём JRGB
 const ANALOG_ZONES: u32 = 0x07FF;
-/// Обычные зоны по отдельности, в порядке каналов окна. Маски — из раскладки Carbon в OpenRGB:
-/// кожух I/O, Mystic Light 1–4, логотип 1–2, JRGB1 и три бита без имени (у M7 AC — что-то своё, проверяем).
-pub const ZONES: [u32; 9] = [0x0400, 0x0002, 0x0004, 0x0008, 0x0010, 0x0020, 0x0040, 0x0001, 0x0380];
+/// Обычные зоны по отдельности, в порядке каналов окна. Маски — из раскладки Carbon в OpenRGB;
+/// что они значат на M7 AC — по проверке у друга 20.12.2026: 0x0400 — верхняя полоса кожуха I/O,
+/// 0x0020 — боковой светодиод, биты 0x0380 вместе — нижний кожух I/O и два нижних светодиода справа
+/// (разбиты по одному, чтобы понять, какой что). 0x0040 и 0x0001 (JRGB) — пока без видимого эффекта.
+pub const ZONES: [u32; 11] = [0x0400, 0x0002, 0x0004, 0x0008, 0x0010, 0x0020, 0x0040, 0x0001, 0x0080, 0x0100, 0x0200];
 /// адресные разъёмы JRAINBOW/JCORSAIR: у них свой движок эффектов
 const DIGITAL_ZONES: u32 = 0xFFFF_F800;
 const CMD_DIGITAL_ENABLE: u8 = 0x9D;
@@ -78,7 +80,7 @@ fn mode(bus: &dyn Bus, mask: u32, value: u8) -> Result<(), String> {
 
 /// Статичный цвет: каждой обычной зоне свой (по ZONES), адресным разъёмам — `digital`.
 /// Порядок как в OpenRGB: снять эффект, включить «статичный», дать цвета.
-pub fn set_static(bus: &dyn Bus, zones: &[(u8, u8, u8); 9], digital: (u8, u8, u8)) -> Result<(), String> {
+pub fn set_static(bus: &dyn Bus, zones: &[(u8, u8, u8); 11], digital: (u8, u8, u8)) -> Result<(), String> {
     let p = probe(bus)?;
     if !p.supported() {
         return Err(format!("контроллер 0x29 ответил id 0x{:02X}, подпись 0x{:02X} — плата не та, писать не буду", p.board_id, p.signature));
@@ -124,14 +126,14 @@ mod tests {
     #[test]
     fn unknown_board_is_never_written() {
         let f = board(0x12);
-        assert!(set_static(&f, &[(255, 0, 0); 9], (255, 0, 0)).is_err());
+        assert!(set_static(&f, &[(255, 0, 0); 11], (255, 0, 0)).is_err());
         assert!(f.writes.borrow().is_empty());
     }
 
     #[test]
     fn each_zone_gets_its_own_color() {
         let f = board(0x77);
-        let mut zones = [(0xE0, 0x26, 0x2F); 9];
+        let mut zones = [(0xE0, 0x26, 0x2F); 11];
         zones[0] = (0x11, 0x22, 0x33); // кожух I/O — свой цвет
         set_static(&f, &zones, (0x5A, 0xD1, 0xFF)).unwrap();
         let w = f.writes.borrow();

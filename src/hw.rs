@@ -4,10 +4,10 @@ use crate::{ene, log, mystic, pawnio};
 
 pub type Rgb = (u8, u8, u8);
 
-/// Каналы окна по порядку: 9 обычных зон платы (mystic::ZONES), адресные разъёмы, память.
-pub const CHANNELS: usize = 11;
-const DIGITAL: usize = 9;
-const RAM: usize = 10;
+/// Каналы окна по порядку: 11 обычных зон платы (mystic::ZONES), адресные разъёмы, память.
+pub const CHANNELS: usize = 13;
+const DIGITAL: usize = 11;
+const RAM: usize = 12;
 
 /// Светодиоды светят линейно, глаз видит иначе: 17% синего в «красном» давали розовый (20.12.2026).
 /// Гамма 2.2 — как у экрана, тогда цвет на железе похож на цвет в окне.
@@ -103,7 +103,7 @@ pub fn apply(found: &Found, colors: &[Rgb; CHANNELS]) -> Result<String, String> 
     }
     let hw: Vec<Rgb> = colors.iter().map(|&c| gamma(c)).collect();
     log!("  после гаммы: {}", hw.iter().map(|&c| hex(c)).collect::<Vec<_>>().join(" "));
-    let zones: [Rgb; 9] = hw[..9].try_into().unwrap();
+    let zones: [Rgb; 11] = hw[..11].try_into().unwrap();
     let mut done = Vec::new();
     let mut errors = Vec::new();
     match found.board_port {

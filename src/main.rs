@@ -153,7 +153,8 @@ fn main() -> Result<(), slint::PlatformError> {
     app.on_to_hex(hex_shared);
     app.set_hex_text(hex_shared(app.get_current()));
     // каналы: сначала у всех текущий цвет окна
-    let colors = std::rc::Rc::new(VecModel::from(vec![app.get_current(); hw::CHANNELS]));
+    let saved = load_channels().unwrap_or_else(|| vec![app.get_current(); hw::CHANNELS]);
+    let colors = std::rc::Rc::new(VecModel::from(saved));
     app.set_colors(ModelRc::from(colors.clone()));
     app.on_recolor(move |chan, c: Color| {
         match usize::try_from(chan) {
@@ -206,6 +207,7 @@ fn main() -> Result<(), slint::PlatformError> {
             for (slot, c) in rgb.iter_mut().zip(colors.iter()) {
                 *slot = (c.red(), c.green(), c.blue());
             }
+            save_channels(&colors.iter().collect::<Vec<_>>());
             let (w, found) = (w.clone(), found.lock().unwrap().clone());
             if let Some(a) = w.upgrade() {
                 a.set_busy(true);
@@ -246,6 +248,28 @@ fn main() -> Result<(), slint::PlatformError> {
     app.run()?;
     log!("==== Закрыт");
     Ok(())
+}
+
+/// Цвета каналов между запусками: по строке «#RRGGBB» на канал, в %APPDATA%\RustyMSICenter.
+fn channels_file() -> Option<std::path::PathBuf> {
+    Some(std::path::PathBuf::from(std::env::var_os("APPDATA")?).join("RustyMSICenter").join("channels.txt"))
+}
+
+/// Число строк не совпало (другая версия, другие каналы) — не берём, начнём с одного цвета.
+fn load_channels() -> Option<Vec<slint::Color>> {
+    let v: Vec<_> = std::fs::read_to_string(channels_file()?).ok()?.lines().map(parse_hex).collect::<Option<_>>()?;
+    (v.len() == hw::CHANNELS).then_some(v)
+}
+
+fn save_channels(colors: &[slint::Color]) {
+    if demo() {
+        return;
+    }
+    let Some(path) = channels_file() else { return };
+    let text: String = colors.iter().map(|&c| hex(c) + "\n").collect();
+    if let Err(e) = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&path, text)) {
+        log!("Не сохранил цвета каналов в {}: {e}", path.display());
+    }
 }
 
 fn hex_shared(c: slint::Color) -> slint::SharedString { hex(c).into() }
