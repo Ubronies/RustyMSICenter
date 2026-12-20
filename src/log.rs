@@ -30,6 +30,13 @@ pub fn write(msg: impl AsRef<str>) {
         && let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path()) {
         let _ = writeln!(f, "{line}");
     }
+    // в stdout — для родителя, когда SDK зовём в дочернем процессе (у окна stdout нет, запись просто теряется)
+    let _ = writeln!(std::io::stdout(), "{line}");
+    remember(line);
+}
+
+/// Строка только в окно «Диагностика», без файла: её уже записал дочерний процесс.
+pub fn remember(line: String) {
     let mut lines = LINES.lock().unwrap_or_else(|e| e.into_inner());
     lines.push(line);
     if lines.len() > KEEP {

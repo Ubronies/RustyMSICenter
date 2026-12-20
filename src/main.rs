@@ -149,6 +149,10 @@ fn main() -> Result<(), slint::PlatformError> {
         install::uninstall();
         return Ok(());
     }
+    if let Some(rgb) = std::env::args().skip_while(|a| a != msi_sdk::PAINT_ARG).nth(1).as_deref().and_then(msi_sdk::parse_rgb) {
+        msi_sdk::paint_jrainbow(rgb);
+        return Ok(());
+    }
     if has(install::APPLY_ARG) {
         apply_saved();
         return Ok(());
@@ -311,7 +315,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 a.set_busy(true);
             }
             std::thread::spawn(move || {
-                msi_sdk::paint_jrainbow((c.red(), c.green(), c.blue()));
+                msi_sdk::paint_in_child((c.red(), c.green(), c.blue()));
                 ui(&w, |a| {
                     a.set_busy(false);
                     a.set_log_text(log::recent().into());

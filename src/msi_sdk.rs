@@ -11,6 +11,10 @@ use windows_sys::core::BSTR;
 
 const ZIP_URL: &str = "https://download.msi.com/uti_exe/Mystic_light_SDK.zip";
 const DLL: &str = "MysticLight_SDK_x64.dll";
+/// `--sdk-paint RRGGBB`: дочерний процесс, который красит JRAINBOW через SDK и выходит.
+pub const PAINT_ARG: &str = "--sdk-paint";
+/// Запись через SDK у новых MSI Center висит (SimHub-MsiMysticLight: -2 через ~7.5 с на вызов, бывает дольше).
+const CHILD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
 
 fn sdk_dir() -> PathBuf { PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join(r"RustyMSICenter\sdk") }
 
@@ -201,6 +205,7 @@ pub fn paint_jrainbow((r, g, b): (u8, u8, u8)) {
         let set_style = f!(lib, b"MLAPI_SetLedStyle", unsafe extern "C" fn(BSTR, u32, BSTR) -> i32);
         let set_color = f!(lib, b"MLAPI_SetLedColor", unsafe extern "C" fn(BSTR, u32, u32, u32, u32) -> i32);
         let color = f!(lib, b"MLAPI_GetLedColor", unsafe extern "C" fn(BSTR, u32, *mut u32, *mut u32, *mut u32) -> i32);
+        let get_style = f!(lib, b"MLAPI_GetLedStyle", unsafe extern "C" fn(BSTR, u32, Str) -> i32);
         let Some((types, counts)) = devices(init, dev_info) else { return };
         let mut done = false;
         for (i, t) in types.iter().enumerate() {
@@ -211,14 +216,23 @@ pub fn paint_jrainbow((r, g, b): (u8, u8, u8)) {
                 if led_info(bt, idx, &mut name, &mut styles) != 0 { continue; }
                 let (name, _) = (take(name), strings(styles));
                 if !name.to_ascii_uppercase().starts_with("JRAINBOW") { continue; }
-                let style = SysAllocString(crate::winsys::wide("NoAnimation").as_ptr());
-                let rs = set_style(bt, idx, style);
-                SysFreeString(style);
+                let mut st: BSTR = std::ptr::null_mut();
+                let cur = if get_style(bt, idx, &mut st) == 0 { take(st) } else { "?".into() };
+                log!("  [{idx}] «{name}»: сейчас стиль {cur}");
+                // каждая запись идёт через службу MSI и может висеть — пишем в лог до вызова, чтобы видеть, где встало
+                if !cur.eq_ignore_ascii_case("NoAnimation") {
+                    log!("    SetLedStyle NoAnimation…");
+                    let style = SysAllocString(crate::winsys::wide("NoAnimation").as_ptr());
+                    let rs = set_style(bt, idx, style);
+                    SysFreeString(style);
+                    log!("    SetLedStyle: {rs} ({})", status(rs));
+                }
+                log!("    SetLedColor…");
                 let rc = set_color(bt, idx, r.into(), g.into(), b.into());
+                log!("    SetLedColor: {rc} ({})", status(rc));
                 let (mut cr, mut cg, mut cb) = (0, 0, 0);
                 let back = if color(bt, idx, &mut cr, &mut cg, &mut cb) == 0 { format!("#{cr:02X}{cg:02X}{cb:02X}") } else { "?".into() };
-                log!("  [{idx}] «{name}»: SetLedStyle NoAnimation = {rs} ({}), SetLedColor = {rc} ({}), теперь SDK видит {back}",
-                    status(rs), status(rc));
+                log!("    теперь SDK видит {back}");
                 done = true;
             }
             SysFreeString(bt);
@@ -227,6 +241,42 @@ pub fn paint_jrainbow((r, g, b): (u8, u8, u8)) {
         // DLL не выгружаем: внутри у неё могут остаться потоки связи со службой
         std::mem::forget(lib);
     }
+}
+
+/// Красить JRAINBOW через SDK в дочернем процессе: если служба MSI не ответит, висит он, а не окно;
+/// через CHILD_TIMEOUT его снимаем. Строки дочернего лога показываем в «Диагностике».
+pub fn paint_in_child((r, g, b): (u8, u8, u8)) {
+    if crate::demo() {
+        return paint_jrainbow((r, g, b));
+    }
+    use std::io::BufRead;
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let exe = std::env::current_exe().unwrap_or_default();
+    let mut child = match std::process::Command::new(exe).args([PAINT_ARG, &format!("{r:02X}{g:02X}{b:02X}")])
+        .stdout(std::process::Stdio::piped()).creation_flags(CREATE_NO_WINDOW).spawn() {
+        Ok(c) => c,
+        Err(e) => return log!("SDK: дочерний процесс не запустился: {e}"),
+    };
+    if let Some(out) = child.stdout.take() {
+        std::thread::spawn(move || std::io::BufReader::new(out).lines().map_while(Result::ok).for_each(crate::log::remember));
+    }
+    let start = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return,
+            Ok(None) if start.elapsed() < CHILD_TIMEOUT => std::thread::sleep(std::time::Duration::from_millis(200)),
+            _ => break,
+        }
+    }
+    let _ = child.kill();
+    log!("  SDK не ответил за {} с — процесс снят. Служба MSI не принимает запись (видно по последней строке выше)", CHILD_TIMEOUT.as_secs());
+}
+
+/// Разбор `RRGGBB` для PAINT_ARG.
+pub fn parse_rgb(s: &str) -> Option<(u8, u8, u8)> {
+    let v = u32::from_str_radix(s.trim_start_matches('#'), 16).ok().filter(|_| s.trim_start_matches('#').len() == 6)?;
+    Some(((v >> 16) as u8, (v >> 8) as u8, v as u8))
 }
 
 #[cfg(test)]
@@ -241,5 +291,13 @@ mod tests {
         std::fs::write(sub.join("mysticlight_sdk_x64.DLL"), b"").unwrap();
         assert!(find_file(d.path(), DLL, 6).is_some());
         assert!(find_file(d.path(), DLL, 0).is_none(), "глубина ограничена");
+    }
+
+    #[test]
+    fn parses_paint_arg() {
+        assert_eq!(parse_rgb("FF1A2B"), Some((0xFF, 0x1A, 0x2B)));
+        assert_eq!(parse_rgb("#00ff00"), Some((0, 0xFF, 0)));
+        assert_eq!(parse_rgb("FFF"), None);
+        assert_eq!(parse_rgb("GG0000"), None);
     }
 }
