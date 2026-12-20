@@ -1,0 +1,271 @@
+#![windows_subsystem = "windows"]
+//! Rusty MSI Center — Raywing Edition: подсветка MSI X470 Gaming M7 AC и G.Skill Trident Z RGB.
+//! Всё железо — в фоновом потоке (обмен по шине идёт сотни миллисекунд), окно только показывает.
+
+mod ene;
+mod hw;
+mod inventory;
+mod log;
+mod msi_center;
+mod mystic;
+mod pawnio;
+mod smbus;
+mod update;
+mod winsys;
+
+use slint::{ComponentHandle, Weak};
+use std::sync::{Arc, Mutex};
+
+slint::include_modules!();
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// `--demo`: посмотреть окно без прав админа и без железа (на своём ПК, при разработке).
+static DEMO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn demo() -> bool { DEMO.load(std::sync::atomic::Ordering::Relaxed) }
+
+/// Выполнить в потоке окна (из фонового потока).
+fn ui(app: &Weak<App>, f: impl FnOnce(App) + Send + 'static) {
+    let _ = app.upgrade_in_event_loop(f);
+}
+
+fn show_found(app: &Weak<App>, f: &hw::Found) {
+    let f = f.clone();
+    ui(app, move |a| {
+        a.set_board_state(if f.board_port.is_some() { "ok" } else { "warn" }.into());
+        a.set_board_text(f.board_text.into());
+        a.set_ram_state(if !f.ram.is_empty() || f.ram_boot { "ok" } else { "warn" }.into());
+        a.set_ram_text(f.ram_text.into());
+        a.set_pawnio_missing(!pawnio::installed());
+        a.set_busy(false);
+        a.set_log_text(log::recent().into());
+    });
+}
+
+fn show_msi(app: &Weak<App>) -> bool {
+    let items = msi_center::find();
+    for it in &items {
+        log!("MSI: работает {it}");
+    }
+    let text = items.iter().map(|it| match it {
+        msi_center::Item::Service { display, .. } => display.clone(),
+        msi_center::Item::Process { exe, .. } => exe.clone(),
+    }).collect::<Vec<_>>().join(", ");
+    let any = !items.is_empty();
+    ui(app, move |a| a.set_msi_found(text.into()));
+    any
+}
+
+fn scan(app: Weak<App>, found: Arc<Mutex<hw::Found>>) {
+    std::thread::spawn(move || {
+        let f = hw::detect();
+        *found.lock().unwrap() = f.clone();
+        show_found(&app, &f);
+    });
+}
+
+fn check_update(app: Weak<App>) {
+    std::thread::spawn(move || match update::latest() {
+        Ok(Some(r)) if update::is_newer(&r.version, VERSION) => {
+            log!("Обновление: есть v{}", r.version);
+            ui(&app, move |a| a.set_update_version(r.version.into()));
+        }
+        Ok(_) => log!("Обновление: версия свежая"),
+        Err(e) => log!("Обновление: не проверить ({e})"),
+    });
+}
+
+fn do_update(app: Weak<App>) {
+    std::thread::spawn(move || {
+        let say = |t: String| {
+            let t2 = t.clone();
+            ui(&app, move |a| a.set_update_progress(t2.into()));
+            t
+        };
+        let result = (|| -> Result<(), String> {
+            let r = update::latest()?.ok_or("релиза нет")?;
+            let (url, digest) = (r.exe_url.ok_or("в релизе нет exe")?, r.digest.ok_or("у exe нет дайджеста")?);
+            let mut last = 0;
+            let bytes = update::https_get(&url, |got, total| {
+                let pct = if total > 0 { got * 100 / total } else { 0 };
+                if pct != last {
+                    last = pct;
+                    say(format!("Скачиваю… {pct}%"));
+                }
+            })?;
+            update::verify(&bytes, &digest)?;
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            update::swap_in(&exe, &bytes)?;
+            log!("Обновление: v{} установлено, перезапуск", r.version);
+            std::process::Command::new(&exe).spawn().map_err(|e| e.to_string())?;
+            Ok(())
+        })();
+        match result {
+            Ok(()) => std::process::exit(0),
+            Err(e) => {
+                log!("Обновление: ошибка {e}");
+                // пустая строка вернёт кнопку «Обновить»: пусть попробует ещё
+                say(String::new());
+                ui(&app, move |a| {
+                    a.set_status(format!("Обновление не удалось: {e}").into());
+                    a.set_status_bad(true);
+                });
+            }
+        }
+    });
+}
+
+fn hex(c: slint::Color) -> String { format!("#{:02X}{:02X}{:02X}", c.red(), c.green(), c.blue()) }
+
+fn parse_hex(s: &str) -> Option<slint::Color> {
+    let s = s.trim().trim_start_matches('#');
+    if s.len() != 6 || !s.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let v = u32::from_str_radix(s, 16).ok()?;
+    Some(slint::Color::from_rgb_u8((v >> 16) as u8, (v >> 8) as u8, v as u8))
+}
+
+fn main() -> Result<(), slint::PlatformError> {
+    log::catch_panics();
+    DEMO.store(std::env::args().any(|a| a == "--demo"), std::sync::atomic::Ordering::Relaxed);
+    // PawnIO и остановка служб MSI Center работают только с правами администратора
+    if !demo() && !is_admin() {
+        if !winsys::relaunch_elevated() {
+            log!("Права администратора не дали (UAC) — программа закрыта");
+        }
+        return Ok(());
+    }
+    let exe = std::env::current_exe().unwrap_or_default();
+    update::cleanup(&exe);
+    log!("==== Rusty MSI Center v{VERSION} запущен: {}", exe.display());
+    log!("Windows: {}; админ: {}", winsys::windows_version(), is_admin());
+    log!("Плата: {}; BIOS {}", winsys::board(), winsys::bios());
+    log!("PawnIO: {}", if pawnio::installed() { "установлен" } else { "НЕ установлен" });
+
+    let app = App::new()?;
+    app.set_version(VERSION.into());
+    app.set_win10(winsys::is_win10());
+    app.set_log_path(log::path().display().to_string().into());
+    app.set_pawnio_missing(!pawnio::installed());
+    app.set_busy(true);
+
+    app.on_to_hex(hex_shared);
+    app.set_hex_text(hex_shared(app.get_current()));
+    app.on_parse_hex(|s| parse_hex(&s).unwrap_or(slint::Color::from_argb_u8(0, 0, 0, 0)));
+    app.on_open_url(|u| winsys::open(&u));
+    app.on_open_log(|| winsys::open(&log::path().display().to_string()));
+
+    let found = Arc::new(Mutex::new(hw::Found::default()));
+
+    {
+        let (w, found) = (app.as_weak(), found.clone());
+        app.on_rescan(move || {
+            if let Some(a) = w.upgrade() {
+                a.set_busy(true);
+            }
+            log!("---- Поиск заново");
+            show_msi(&w);
+            scan(w.clone(), found.clone());
+        });
+    }
+    {
+        let (w, found) = (app.as_weak(), found.clone());
+        app.on_close_msi(move || {
+            let (w, found) = (w.clone(), found.clone());
+            if let Some(a) = w.upgrade() {
+                a.set_busy(true);
+            }
+            std::thread::spawn(move || {
+                let items = msi_center::find();
+                for line in msi_center::close(&items) {
+                    log!("MSI: {line}");
+                }
+                // службам нужно время остановиться и отпустить шину
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                if show_msi(&w) {
+                    log!("MSI: что-то ещё работает — возможно, перезапустилось само");
+                }
+                scan(w, found);
+            });
+        });
+    }
+    {
+        let (w, found) = (app.as_weak(), found.clone());
+        app.on_apply(move |c, target| {
+            let rgb = (c.red(), c.green(), c.blue());
+            let target = match target { 1 => hw::Target::Board, 2 => hw::Target::Ram, _ => hw::Target::All };
+            let (w, found) = (w.clone(), found.lock().unwrap().clone());
+            if let Some(a) = w.upgrade() {
+                a.set_busy(true);
+                a.set_status("".into());
+            }
+            std::thread::spawn(move || {
+                let r = hw::apply(&found, target, rgb);
+                ui(&w, move |a| {
+                    let bad = r.is_err();
+                    a.set_status(match r { Ok(t) => format!("Готово: {t}"), Err(e) => e }.into());
+                    a.set_status_bad(bad);
+                    a.set_busy(false);
+                    a.set_log_text(log::recent().into());
+                });
+            });
+        });
+    }
+    {
+        let w = app.as_weak();
+        app.on_do_update(move || do_update(w.clone()));
+    }
+
+    // старт: MSI Center, железо, обновления — всё в фоне, окно появляется сразу
+    {
+        let (w, found) = (app.as_weak(), found.clone());
+        std::thread::spawn(move || {
+            show_msi(&w);
+            scan(w.clone(), found);
+            // отчёт о системе — после поиска железа, чтобы не задерживать карточки
+            if !demo() {
+                inventory::log_all();
+            }
+            ui(&w, |a| a.set_log_text(log::recent().into()));
+        });
+    }
+    check_update(app.as_weak());
+
+    app.run()?;
+    log!("==== Закрыт");
+    Ok(())
+}
+
+fn hex_shared(c: slint::Color) -> slint::SharedString { hex(c).into() }
+
+fn is_admin() -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    // SAFETY: свой токен, структура своего размера, хэндл закрываем
+    unsafe {
+        let mut tok = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut tok) == 0 {
+            return false;
+        }
+        let mut e = TOKEN_ELEVATION { TokenIsElevated: 0 };
+        let mut n = 0;
+        let ok = GetTokenInformation(tok, TokenElevation, (&mut e as *mut TOKEN_ELEVATION).cast(), size_of::<TOKEN_ELEVATION>() as u32, &mut n) != 0;
+        CloseHandle(tok);
+        ok && e.TokenIsElevated != 0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hex_round_trip() {
+        let c = parse_hex(" #e0262F ").unwrap();
+        assert_eq!(hex(c), "#E0262F");
+        assert!(parse_hex("#12345").is_none());
+        assert!(parse_hex("zzzzzz").is_none());
+    }
+}

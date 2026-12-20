@@ -1,0 +1,66 @@
+// Одна тема — графит и красный. Имена токенов те же, что в rusty-kit: controls.slint и about.slint
+// берутся оттуда без правок. Компоненты не пишут цвет руками — только Theme.что-то.
+
+export global Theme {
+    // тёмная всегда: controls.slint кое-где спрашивает Theme.dark
+    out property <bool> dark: true;
+
+    // поверхности: тёплый графит, а не синеватый «почти чёрный»
+    out property <color> backdrop-top: #1c1b1d;
+    out property <color> backdrop-bottom: #121113;
+    out property <brush> backdrop: @linear-gradient(165deg, backdrop-top 0%, backdrop-bottom 70%);
+    out property <color> card: #232124;
+    out property <color> card-stroke: #ffffff10;
+    out property <color> card-shadow: #00000066;
+    out property <color> control: #ffffff0d;
+    out property <color> control-stroke: #ffffff17;
+    out property <color> subtle: #ffffff0a;
+    out property <color> subtle-pressed: #ffffff06;
+    out property <color> track: #ffffff24;
+    out property <color> strong-stroke: #ffffff80;
+    out property <color> separator: #ffffff12;
+    out property <color> selected: #e0262f24; // выбранный пункт меню — красноватая подложка
+
+    // текст: тёплый белый и два серых, оба >= 4.5:1 на карточке
+    out property <color> text: #f4f1f1;
+    out property <color> secondary: #b9b3b4;
+    out property <color> tertiary: #8f8a8b;
+
+    // акцент — красный «угля»; on-accent белый (контраст 4.6:1 на #e0262f)
+    out property <color> accent: #e0262f;
+    out property <color> accent-hover: #f0434b;
+    out property <color> on-accent: #ffffff;
+    out property <color> orange: #fc9d5a;
+    out property <color> green: #6ccb5f;
+    out property <color> red: #ff8a92;
+    out property <color> thumb: #3a3739;
+
+    // схема железа на главной: плата, планки, неподсвеченный пластик
+    out property <color> board: #1a191b;
+    out property <color> board-line: #ffffff0f;
+    out property <color> part: #2e2b2e;
+    out property <color> unlit: #3b3739;
+
+    // шрифты: Bahnschrift (DIN, есть в каждой Windows 10/11) — заголовки, «железный» характер;
+    // Segoe UI Variable — текст; значки — Segoe Fluent Icons (на Win10 — MDL2, коды те же)
+    in property <bool> win10;
+    out property <string> font: win10 ? "Segoe UI" : "Segoe UI Variable Text";
+    out property <string> display-font: "Bahnschrift";
+    out property <string> icons: win10 ? "Segoe MDL2 Assets" : "Segoe Fluent Icons";
+    out property <length> title: 28px;
+    out property <length> display: 20px;
+    out property <length> body-strong: 14px;
+    out property <length> body: 13px;
+    out property <length> caption: 12px;
+    out property <length> stat: 26px;
+
+    // форма и ритм (сетка 4 px)
+    out property <length> radius: 8px;
+    out property <length> radius-control: 4px;
+    out property <length> pad: 18px;
+    out property <length> gap: 12px;
+
+    // движение
+    out property <duration> quick: 167ms;
+    out property <duration> normal: 250ms;
+}

@@ -1,0 +1,432 @@
+// Rusty MSI Center — Raywing Edition. Одно окно: слева меню, справа страница.
+// Главный элемент — схема платы и планок, которая светится выбранным цветом там, куда он пойдёт.
+
+import { Theme } from "theme.slint";
+import { Card, Label, Caption, Heading, Icon, Segmented, Slider, Button, InfoBar, Field } from "controls.slint";
+import { AboutPage } from "about.slint";
+
+component NavItem inherits Rectangle {
+    in property <string> glyph;
+    in property <string> text;
+    in property <bool> selected;
+    callback clicked;
+    height: 40px;
+    border-radius: Theme.radius-control;
+    background: selected ? Theme.selected : area.has-hover ? Theme.subtle : transparent;
+    accessible-role: button;
+    accessible-label: text;
+    accessible-action-default => { clicked(); }
+    // красная черта слева у выбранного пункта — как метка на шкале
+    Rectangle {
+        x: 0;
+        width: 3px;
+        height: root.selected ? 18px : 0;
+        border-radius: 1.5px;
+        background: Theme.accent;
+        animate height { duration: Theme.quick; easing: ease-out; }
+    }
+    HorizontalLayout {
+        padding-left: 14px;
+        spacing: 12px;
+        Icon { glyph: root.glyph; color: root.selected ? Theme.accent : Theme.secondary; width: 18px; }
+        Label { text: root.text; font-weight: root.selected ? 600 : 400; }
+    }
+    area := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+// Готовый цвет: кружок, выбранный — с кольцом.
+component Swatch inherits Rectangle {
+    in property <color> tint;
+    in property <string> name;
+    in property <bool> chosen;
+    callback picked;
+    width: 30px;
+    height: 30px;
+    border-radius: 15px;
+    border-width: 2px;
+    border-color: chosen ? Theme.text : area.has-hover ? Theme.strong-stroke : transparent;
+    accessible-role: button;
+    accessible-label: name;
+    accessible-action-default => { picked(); }
+    Rectangle {
+        width: 22px;
+        height: 22px;
+        border-radius: 11px;
+        background: root.tint;
+        border-width: 1px;
+        border-color: Theme.control-stroke;
+    }
+    // «выключить» — чёрный с косой чертой
+    if root.tint == #000000: Rectangle {
+        width: 2px;
+        height: 18px;
+        background: Theme.tertiary;
+        transform-rotation: 45deg;
+    }
+    area := TouchArea { mouse-cursor: pointer; clicked => { root.picked(); } }
+}
+
+// Один светящийся элемент схемы: цвет плавно меняется, свечение — тем же цветом.
+component Glow inherits Rectangle {
+    in property <color> lit;
+    in property <bool> on;
+    property <color> shown: on ? lit : Theme.unlit;
+    background: shown;
+    drop-shadow-blur: on ? 16px : 0;
+    drop-shadow-color: on ? lit.with-alpha(0.85) : transparent;
+    animate background, drop-shadow-color { duration: Theme.normal; easing: ease-out; }
+}
+
+// Схема X470 Gaming M7 AC сверху: кожух I/O и полоса светодиодов у слотов памяти светятся,
+// четыре Trident Z — тоже. Пропорции условные, узнаваемость важнее точности.
+component Rig inherits Rectangle {
+    in property <color> lit;
+    in property <bool> board-on;
+    in property <bool> ram-on;
+    property <length> u: min(self.width / 100, self.height / 110);
+    Rectangle {
+        width: 100 * root.u;
+        height: 110 * root.u;
+        border-radius: 3 * root.u;
+        background: Theme.board;
+        border-width: 1px;
+        border-color: Theme.board-line;
+        // кожух I/O с подсветкой по краю
+        Rectangle { x: 5 * root.u; y: 5 * root.u; width: 18 * root.u; height: 40 * root.u; border-radius: 1.5 * root.u; background: Theme.part; }
+        Glow { x: 22 * root.u; y: 7 * root.u; width: 1.2 * root.u; height: 36 * root.u; border-radius: 0.6 * root.u; lit: root.lit; on: root.board-on; }
+        // сокет процессора
+        Rectangle {
+            x: 31 * root.u; y: 14 * root.u; width: 24 * root.u; height: 24 * root.u; border-radius: 1.5 * root.u;
+            background: Theme.part;
+            Rectangle { width: 15 * root.u; height: 15 * root.u; border-radius: 1 * root.u; border-width: 1px; border-color: Theme.board-line; }
+        }
+        // радиаторы VRM
+        Rectangle { x: 28 * root.u; y: 5 * root.u; width: 30 * root.u; height: 5 * root.u; border-radius: 1 * root.u; background: Theme.part; }
+        Rectangle { x: 26 * root.u; y: 10 * root.u; width: 3 * root.u; height: 30 * root.u; border-radius: 1 * root.u; background: Theme.part; }
+        // четыре планки Trident Z: светится вся верхняя грань
+        for i in 4: Glow {
+            x: (64 + i * 6) * root.u; y: 6 * root.u; width: 3 * root.u; height: 50 * root.u; border-radius: 1 * root.u;
+            lit: root.lit; on: root.ram-on;
+        }
+        // восемь светодиодов платы за слотами памяти
+        for i in 8: Glow {
+            x: 92 * root.u; y: (8 + i * 6) * root.u; width: 2 * root.u; height: 2 * root.u; border-radius: 1 * root.u;
+            lit: root.lit; on: root.board-on;
+        }
+        // слоты PCIe и радиатор чипсета
+        for i in 3: Rectangle { x: 6 * root.u; y: (62 + i * 14) * root.u; width: 54 * root.u; height: 2.4 * root.u; border-radius: 1 * root.u; background: Theme.part; }
+        Rectangle { x: 66 * root.u; y: 70 * root.u; width: 24 * root.u; height: 22 * root.u; border-radius: 2 * root.u; background: Theme.part; }
+    }
+}
+
+component DeviceLine inherits HorizontalLayout {
+    in property <string> name;
+    in property <string> state; // «ok», «warn», «wait»
+    in property <string> text;
+    spacing: 10px;
+    Rectangle {
+        width: 8px;
+        height: 8px;
+        y: (parent.height - self.height) / 2;
+        border-radius: 4px;
+        background: root.state == "ok" ? Theme.green : root.state == "warn" ? Theme.orange : Theme.tertiary;
+    }
+    Label { text: root.name; font-weight: 600; width: 84px; }
+    Caption { text: root.text; vertical-alignment: center; horizontal-stretch: 1; }
+}
+
+export component App inherits Window {
+    title: "Rusty MSI Center — Raywing Edition";
+    icon: @image-url("assets/logo.svg");
+    preferred-width: 1040px;
+    preferred-height: 680px;
+    min-width: 900px;
+    min-height: 620px;
+    background: Theme.backdrop;
+    default-font-family: Theme.font;
+
+    in property <string> version;
+    in property <bool> win10;
+    in-out property <int> page: 0;
+
+    // выбранный цвет в HSV — так его удобно крутить ползунками
+    in-out property <float> hue: 356;
+    in-out property <float> sat: 88;
+    in-out property <float> val: 100;
+    out property <color> current: hsv(hue, sat / 100, val / 100);
+    in-out property <int> target: 0; // 0 всё, 1 плата, 2 память
+
+    in property <string> board-state: "wait";
+    in property <string> board-text: "Ищу…";
+    in property <string> ram-state: "wait";
+    in property <string> ram-text: "Ищу…";
+    in property <bool> busy;
+    in property <string> status;
+    in property <bool> status-bad;
+
+    in property <string> msi-found; // пусто — MSI Center не работает
+    in property <bool> pawnio-missing;
+    in property <string> update-version; // пусто — обновлений нет
+    in property <string> update-progress;
+    in property <string> log-text;
+    in property <string> log-path;
+
+    callback apply(color, int);
+    callback close-msi();
+    callback open-url(string);
+    callback do-update();
+    callback rescan();
+    callback open-log();
+    pure callback to-hex(color) -> string;
+    // разобрать «#RRGGBB»; прозрачный — не получилось
+    pure callback parse-hex(string) -> color;
+
+    function set-color(c: color) {
+        let h = c.to-hsv();
+        // у серого оттенок не определён: оставляем прежний, чтобы ползунок не прыгал в 0
+        if h.saturation > 0 { root.hue = h.hue; }
+        root.sat = h.saturation * 100;
+        root.val = h.value * 100; // без округления: иначе #5AD1FF превращается в #59D0FF
+    }
+
+    // поле HEX внутри страницы (условный элемент) — по id не достать, поэтому общее свойство
+    // Rust задаёт его сразу после подключения to-hex: init окна срабатывает раньше, чем callback готов
+    in-out property <string> hex-text;
+    changed current => { root.hex-text = root.to-hex(root.current); }
+    changed win10 => { Theme.win10 = root.win10; }
+
+    HorizontalLayout {
+        // меню
+        Rectangle {
+            width: 232px;
+            background: #00000033;
+            VerticalLayout {
+                padding: 16px;
+                padding-top: 22px;
+                spacing: 4px;
+                HorizontalLayout {
+                    spacing: 12px;
+                    padding-left: 4px;
+                    padding-bottom: 22px;
+                    Image { source: @image-url("assets/logo.svg"); width: 40px; height: 40px; }
+                    VerticalLayout {
+                        alignment: center;
+                        Text { text: "Rusty MSI Center"; color: Theme.text; font-family: Theme.display-font; font-size: 17px; font-weight: 600; }
+                        Text { text: "Raywing Edition"; color: Theme.accent; font-family: Theme.display-font; font-size: 13px; }
+                    }
+                }
+                NavItem { glyph: "\u{E706}"; text: "Подсветка"; selected: root.page == 0; clicked => { root.page = 0; } }
+                NavItem { glyph: "\u{E9D9}"; text: "Диагностика"; selected: root.page == 1; clicked => { root.page = 1; } }
+                NavItem { glyph: "\u{E946}"; text: "О программе"; selected: root.page == 2; clicked => { root.page = 2; } }
+                Rectangle { vertical-stretch: 1; }
+                HorizontalLayout { padding-left: 4px; Caption { text: "Версия " + root.version; color: Theme.tertiary; } }
+            }
+        }
+
+        // страницы
+        VerticalLayout {
+            horizontal-stretch: 1;
+            padding: 24px;
+            padding-top: 22px;
+            spacing: Theme.gap;
+
+            if root.update-version != "": InfoBar {
+                level: "info";
+                title: "Вышла версия " + root.update-version;
+                detail: root.update-progress != "" ? root.update-progress : "Программа скачает её с GitHub, проверит и перезапустится.";
+                action: "Обновить";
+                action-enabled: root.update-progress == "";
+                acted => { root.do-update(); }
+            }
+            if root.pawnio-missing: InfoBar {
+                level: "error";
+                title: "Не установлен драйвер PawnIO";
+                detail: "Без него программа не достучится до подсветки. Установите PawnIO с официального сайта и перезапустите программу.";
+                action: "Открыть pawnio.eu";
+                acted => { root.open-url("https://pawnio.eu/"); }
+            }
+            if root.msi-found != "": InfoBar {
+                level: "warning";
+                title: "Работает MSI Center";
+                detail: "Он перебивает цвета этой программы. Найдено: " + root.msi-found;
+                action: "Закрыть MSI Center";
+                acted => { root.close-msi(); }
+            }
+
+            if root.page == 0: VerticalLayout {
+                vertical-stretch: 1;
+                spacing: Theme.gap;
+                Text { text: "Подсветка"; color: Theme.text; font-family: Theme.display-font; font-size: Theme.title; font-weight: 600; }
+
+                HorizontalLayout {
+                    vertical-stretch: 1;
+                    spacing: Theme.gap;
+                    Card {
+                        horizontal-stretch: 1;
+                        VerticalLayout {
+                            padding: Theme.pad;
+                            spacing: 10px;
+                            Rig {
+                                vertical-stretch: 1;
+                                lit: root.current;
+                                board-on: root.target != 2;
+                                ram-on: root.target != 1;
+                            }
+                            Caption { text: "X470 Gaming M7 AC и G.Skill Trident Z RGB. Светится то, что поменяется."; color: Theme.tertiary; horizontal-alignment: center; }
+                        }
+                    }
+                    Card {
+                        width: 340px;
+                        VerticalLayout {
+                            padding: Theme.pad;
+                            spacing: 14px;
+                            Heading { text: "Что красим"; }
+                            Segmented {
+                                options: ["Всё", "Плату", "Память"];
+                                segment-width: 98px;
+                                selected <=> root.target;
+                            }
+                            Heading { text: "Цвет"; }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                alignment: start;
+                                // красный Raywing, белый, лёд, фиолетовый, изумруд, янтарь, розовый, выкл
+                                for s in [
+                                    { c: #ff1a2b, n: "Красный" }, { c: #ffffff, n: "Белый" }, { c: #5ad1ff, n: "Лёд" },
+                                    { c: #8b5cf6, n: "Фиолетовый" }, { c: #22c55e, n: "Изумруд" }, { c: #ffb020, n: "Янтарь" },
+                                    { c: #ff4fa3, n: "Розовый" }, { c: #000000, n: "Выключить" }
+                                ]: Swatch {
+                                    tint: s.c;
+                                    name: s.n;
+                                    chosen: root.to-hex(root.current) == root.to-hex(s.c);
+                                    picked => { root.set-color(s.c); }
+                                }
+                            }
+                            VerticalLayout {
+                                spacing: 4px;
+                                Caption { text: "Оттенок"; }
+                                Slider {
+                                    minimum: 0; maximum: 360; step: 1;
+                                    value <=> root.hue;
+                                    painted: true;
+                                    knob: hsv(root.hue, 1, 1);
+                                    paint: @linear-gradient(90deg, #ff0000 0%, #ffff00 17%, #00ff00 33%, #00ffff 50%, #0000ff 67%, #ff00ff 83%, #ff0000 100%);
+                                }
+                            }
+                            VerticalLayout {
+                                spacing: 4px;
+                                Caption { text: "Насыщенность"; }
+                                Slider {
+                                    minimum: 0; maximum: 100; step: 1;
+                                    value <=> root.sat;
+                                    painted: true;
+                                    knob: hsv(root.hue, root.sat / 100, 1);
+                                    paint: @linear-gradient(90deg, #ffffff 0%, hsv(root.hue, 1, 1) 100%);
+                                }
+                            }
+                            VerticalLayout {
+                                spacing: 4px;
+                                Caption { text: "Яркость"; }
+                                Slider {
+                                    minimum: 0; maximum: 100; step: 1;
+                                    value <=> root.val;
+                                    painted: true;
+                                    knob: root.current;
+                                    paint: @linear-gradient(90deg, #000000 0%, hsv(root.hue, root.sat / 100, 1) 100%);
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Rectangle {
+                                    width: 34px;
+                                    height: 34px;
+                                    border-radius: Theme.radius-control;
+                                    background: root.current;
+                                    border-width: 1px;
+                                    border-color: Theme.control-stroke;
+                                }
+                                Field {
+                                    text <=> root.hex-text;
+                                    placeholder: "#RRGGBB";
+                                    accepted(t) => {
+                                        let c = root.parse-hex(t);
+                                        if c.alpha > 0 { root.set-color(c); }
+                                    }
+                                }
+                            }
+                            Rectangle { vertical-stretch: 1; }
+                            Button {
+                                text: root.busy ? "Применяю…" : "Применить";
+                                primary: true;
+                                enabled: !root.busy;
+                                clicked => { root.apply(root.current, root.target); }
+                            }
+                            Caption {
+                                text: root.status;
+                                color: root.status-bad ? Theme.red : Theme.secondary;
+                                horizontal-alignment: center;
+                                height: 32px;
+                            }
+                        }
+                    }
+                }
+
+                Card {
+                    VerticalLayout {
+                        padding: 14px;
+                        padding-left: Theme.pad;
+                        spacing: 8px;
+                        DeviceLine { name: "Плата"; state: root.board-state; text: root.board-text; }
+                        DeviceLine { name: "Память"; state: root.ram-state; text: root.ram-text; }
+                    }
+                }
+            }
+
+            if root.page == 1: VerticalLayout {
+                vertical-stretch: 1;
+                spacing: Theme.gap;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: "Диагностика"; color: Theme.text; font-family: Theme.display-font; font-size: Theme.title; font-weight: 600; horizontal-stretch: 1; }
+                    Button { text: "Искать заново"; glyph: "\u{E72C}"; enabled: !root.busy; clicked => { root.rescan(); } }
+                    Button { text: "Открыть лог"; glyph: "\u{E8E5}"; clicked => { root.open-log(); } }
+                }
+                Caption { text: "Лог пишется в " + root.log-path + ". Если что-то не так — пришлите этот файл Rusty."; }
+                Card {
+                    vertical-stretch: 1;
+                    Flickable {
+                        content-height: max(self.height, log.preferred-height + 2 * Theme.pad);
+                        log := Text {
+                            x: Theme.pad;
+                            y: Theme.pad;
+                            width: parent.width - 2 * Theme.pad;
+                            text: root.log-text;
+                            color: Theme.secondary;
+                            font-family: "Cascadia Mono";
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+
+            if root.page == 2: VerticalLayout {
+                vertical-stretch: 1;
+                spacing: Theme.gap;
+                Text { text: "О программе"; color: Theme.text; font-family: Theme.display-font; font-size: Theme.title; font-weight: 600; }
+                AboutPage {
+                    app-name: "Rusty MSI Center — Raywing Edition";
+                    version: root.version;
+                    description: "Подсветка платы MSI X470 и памяти G.Skill Trident Z RGB без MSI Center: выбрали цвет — он остался в железе.";
+                    stack: "Rust · Slint · Лицензия GPL-3.0";
+                    repo: "Ubronies/RustyMSICenter";
+                    co-author: "";
+                    egg-from: #e0262f;
+                    egg-to: #5ad1ff;
+                    open-url(u) => { root.open-url(u); }
+                }
+                Rectangle { vertical-stretch: 1; }
+            }
+        }
+    }
+}

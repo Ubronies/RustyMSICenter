@@ -1,0 +1,115 @@
+//! Подсветка платы MSI X470: контроллер Mystic Light на шине SMBus, адрес 0x29.
+//! Протокол — из OpenRGB (MSIMysticLightSMBusController, MS-7B78 X470 Gaming Pro Carbon, GPL-2.0+),
+//! M7 AC (MS-7B77) — его сестра. Копия исходника для сверки — notes/MSIMysticLightSMBusController.cpp.
+use crate::smbus::Bus;
+use std::time::Duration;
+
+pub const ADDR: u8 = 0x29;
+const REG_ZONE: [u8; 4] = [0x80, 0x81, 0x82, 0x83];
+const REG_RED: u8 = 0x88;
+const REG_GREEN: u8 = 0x89;
+/// синий байт: на нём цвет и применяется
+const CMD_COLOR: u8 = 0x8A;
+const CMD_MODE: u8 = 0x9F;
+const REG_BOARD_ID: u8 = 0xF1;
+const REG_SIGNATURE: u8 = 0xF2;
+const SIGNATURE: u8 = 0x0A;
+const MODE_RESET: u8 = 0x00;
+const MODE_STATIC: u8 = 0x02;
+/// все обычные (не адресные) зоны: светодиоды платы, логотип, кожух I/O, разъём JRGB
+const ANALOG_ZONES: u32 = 0x07FF;
+const DELAY: Duration = Duration::from_millis(30);
+
+/// Номер платы в контроллере: 0x78 — Carbon (проверен в OpenRGB), 0x77 — ждём у M7 AC.
+/// Пишем только в эти: на чужой плате тот же адрес может значить что угодно.
+pub const KNOWN_BOARDS: [u8; 2] = [0x77, 0x78];
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Probe {
+    pub board_id: u8,
+    pub signature: u8,
+}
+
+impl Probe {
+    pub fn supported(&self) -> bool { self.signature == SIGNATURE && KNOWN_BOARDS.contains(&self.board_id) }
+}
+
+/// Только чтение: есть ли контроллер и что он о себе говорит.
+pub fn probe(bus: &dyn Bus) -> Result<Probe, String> {
+    let _hold = bus.hold()?;
+    Ok(Probe { board_id: bus.read_byte(ADDR, REG_BOARD_ID)?, signature: bus.read_byte(ADDR, REG_SIGNATURE)? })
+}
+
+fn select(bus: &dyn Bus, mask: u32) -> Result<(), String> {
+    for (i, reg) in REG_ZONE.iter().enumerate() {
+        bus.write_byte(ADDR, *reg, (mask >> (8 * i)) as u8)?;
+    }
+    Ok(())
+}
+
+/// Mystic Light шлёт каждую команду трижды с паузой 30 мс — делаем так же.
+fn command(bus: &dyn Bus, reg: u8, value: u8) -> Result<(), String> {
+    for _ in 0..3 {
+        bus.write_byte(ADDR, reg, value)?;
+        std::thread::sleep(DELAY);
+    }
+    Ok(())
+}
+
+fn color(bus: &dyn Bus, mask: u32, (r, g, b): (u8, u8, u8)) -> Result<(), String> {
+    select(bus, mask)?;
+    bus.write_byte(ADDR, REG_RED, r)?;
+    bus.write_byte(ADDR, REG_GREEN, g)?;
+    bus.write_byte(ADDR, CMD_COLOR, b)
+}
+
+fn mode(bus: &dyn Bus, mask: u32, value: u8) -> Result<(), String> {
+    color(bus, mask, (0, 0, 0))?;
+    std::thread::sleep(DELAY);
+    command(bus, CMD_MODE, value)
+}
+
+/// Один цвет на все зоны платы. Порядок как в OpenRGB: снять эффект, включить «статичный», дать цвет.
+pub fn set_static(bus: &dyn Bus, rgb: (u8, u8, u8)) -> Result<(), String> {
+    let p = probe(bus)?;
+    if !p.supported() {
+        return Err(format!("контроллер 0x29 ответил id 0x{:02X}, подпись 0x{:02X} — плата не та, писать не буду", p.board_id, p.signature));
+    }
+    let _hold = bus.hold()?;
+    // эффект держит зоны, пока для его маски не сброшены и режим, и цвет
+    mode(bus, ANALOG_ZONES, MODE_RESET)?;
+    color(bus, ANALOG_ZONES, (0, 0, 0))?;
+    mode(bus, ANALOG_ZONES, MODE_STATIC)?;
+    color(bus, ANALOG_ZONES, rgb)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::smbus::fake::Fake;
+
+    fn board(id: u8) -> Fake {
+        let mut f = Fake::default();
+        f.regs.insert((ADDR, REG_BOARD_ID), id);
+        f.regs.insert((ADDR, REG_SIGNATURE), SIGNATURE);
+        f
+    }
+
+    #[test]
+    fn unknown_board_is_never_written() {
+        let f = board(0x12);
+        assert!(set_static(&f, (255, 0, 0)).is_err());
+        assert!(f.writes.borrow().is_empty());
+    }
+
+    #[test]
+    fn static_color_ends_with_blue_on_all_zones() {
+        let f = board(0x77);
+        set_static(&f, (0xE0, 0x26, 0x2F)).unwrap();
+        let w = f.writes.borrow();
+        // последняя запись — зоны 0x07FF, R, G и синий байт, который применяет цвет
+        assert_eq!(&w[w.len() - 7..], ["29:80=FF", "29:81=07", "29:82=00", "29:83=00", "29:88=E0", "29:89=26", "29:8A=2F"]);
+        // режим «статичный» отправлен трижды
+        assert_eq!(w.iter().filter(|s| *s == "29:9F=02").count(), 3);
+    }
+}
