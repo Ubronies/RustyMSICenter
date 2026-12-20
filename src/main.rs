@@ -303,6 +303,23 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
+    {
+        let w = app.as_weak();
+        app.on_sdk_paint(move |c| {
+            let w = w.clone();
+            if let Some(a) = w.upgrade() {
+                a.set_busy(true);
+            }
+            std::thread::spawn(move || {
+                msi_sdk::paint_jrainbow((c.red(), c.green(), c.blue()));
+                ui(&w, |a| {
+                    a.set_busy(false);
+                    a.set_log_text(log::recent().into());
+                });
+            });
+        });
+    }
+
     // старт: MSI Center, железо, обновления — всё в фоне, окно появляется сразу
     {
         let (w, found) = (app.as_weak(), found.clone());

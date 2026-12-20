@@ -94,51 +94,47 @@ unsafe fn strings(sa: *mut SAFEARRAY) -> Vec<String> {
     }
 }
 
-/// Записать в лог всё, что SDK знает про устройства и светодиоды. Ничего не меняет.
-pub fn query() {
-    log!("---- Опрос MSI Mystic Light SDK (только чтение)");
+/// Заголовок в лог, затем DLL SDK (скачать, если нет). В демо — None: SDK не трогаем.
+fn load(title: &str) -> Option<libloading::Library> {
+    log!("---- {title}");
     if crate::demo() {
         log!("  ДЕМО: SDK не трогаю");
-        return;
+        return None;
     }
-    let path = match dll_path() {
-        Ok(p) => p,
-        Err(e) => return log!("  SDK не найден: {e}"),
-    };
+    let path = dll_path().map_err(|e| log!("  SDK не найден: {e}")).ok()?;
     log!("  DLL: {}", path.display());
+    // SAFETY: официальная DLL MSI
+    unsafe { libloading::Library::new(&path) }.map_err(|e| log!("  DLL не загрузилась: {e}")).ok()
+}
+
+type Str = *mut BSTR;
+
+/// Функция из DLL по имени или выход из вызывающей функции с записью в лог.
+macro_rules! f {
+    ($lib:ident, $name:literal, $t:ty) => {
+        match $lib.get::<$t>($name) {
+            Ok(s) => *s,
+            Err(e) => return log!("  нет функции {}: {e}", String::from_utf8_lossy($name)),
+        }
+    };
+}
+
+/// Записать в лог всё, что SDK знает про устройства и светодиоды. Ничего не меняет.
+pub fn query() {
+    let Some(lib) = load("Опрос MSI Mystic Light SDK (только чтение)") else { return };
     // SAFETY: официальная DLL MSI; сигнатуры — из MysticLight_SDK.h (SimoDax/MSI-mystic-light-tool)
     unsafe {
-        let lib = match libloading::Library::new(&path) {
-            Ok(l) => l,
-            Err(e) => return log!("  DLL не загрузилась: {e}"),
-        };
-        type Str = *mut BSTR;
-        macro_rules! f {
-            ($name:literal, $t:ty) => {
-                match lib.get::<$t>($name) {
-                    Ok(s) => *s,
-                    Err(e) => return log!("  нет функции {}: {e}", String::from_utf8_lossy($name)),
-                }
-            };
-        }
-        let init = f!(b"MLAPI_Initialize", unsafe extern "C" fn() -> i32);
-        let dev_info = f!(b"MLAPI_GetDeviceInfo", unsafe extern "C" fn(*mut *mut SAFEARRAY, *mut *mut SAFEARRAY) -> i32);
-        let dev_name = f!(b"MLAPI_GetDeviceNameEx", unsafe extern "C" fn(BSTR, u32, Str) -> i32);
-        let led_info = f!(b"MLAPI_GetLedInfo", unsafe extern "C" fn(BSTR, u32, Str, *mut *mut SAFEARRAY) -> i32);
-        let led_names = f!(b"MLAPI_GetLedName", unsafe extern "C" fn(BSTR, *mut *mut SAFEARRAY) -> i32);
-        let color = f!(b"MLAPI_GetLedColor", unsafe extern "C" fn(BSTR, u32, *mut u32, *mut u32, *mut u32) -> i32);
-        let style = f!(b"MLAPI_GetLedStyle", unsafe extern "C" fn(BSTR, u32, Str) -> i32);
-        let bright = f!(b"MLAPI_GetLedBright", unsafe extern "C" fn(BSTR, u32, *mut u32) -> i32);
-        let max_bright = f!(b"MLAPI_GetLedMaxBright", unsafe extern "C" fn(BSTR, u32, *mut u32) -> i32);
+        let init = f!(lib, b"MLAPI_Initialize", unsafe extern "C" fn() -> i32);
+        let dev_info = f!(lib, b"MLAPI_GetDeviceInfo", unsafe extern "C" fn(*mut *mut SAFEARRAY, *mut *mut SAFEARRAY) -> i32);
+        let dev_name = f!(lib, b"MLAPI_GetDeviceNameEx", unsafe extern "C" fn(BSTR, u32, Str) -> i32);
+        let led_info = f!(lib, b"MLAPI_GetLedInfo", unsafe extern "C" fn(BSTR, u32, Str, *mut *mut SAFEARRAY) -> i32);
+        let led_names = f!(lib, b"MLAPI_GetLedName", unsafe extern "C" fn(BSTR, *mut *mut SAFEARRAY) -> i32);
+        let color = f!(lib, b"MLAPI_GetLedColor", unsafe extern "C" fn(BSTR, u32, *mut u32, *mut u32, *mut u32) -> i32);
+        let style = f!(lib, b"MLAPI_GetLedStyle", unsafe extern "C" fn(BSTR, u32, Str) -> i32);
+        let bright = f!(lib, b"MLAPI_GetLedBright", unsafe extern "C" fn(BSTR, u32, *mut u32) -> i32);
+        let max_bright = f!(lib, b"MLAPI_GetLedMaxBright", unsafe extern "C" fn(BSTR, u32, *mut u32) -> i32);
 
-        let r = init();
-        log!("  Initialize: {r} ({})", status(r));
-        if r != 0 { return; }
-        let (mut types, mut counts) = (std::ptr::null_mut(), std::ptr::null_mut());
-        let r = dev_info(&mut types, &mut counts);
-        log!("  GetDeviceInfo: {r} ({})", status(r));
-        if r != 0 { return; }
-        let (types, counts) = (strings(types), strings(counts));
+        let Some((types, counts)) = devices(init, dev_info) else { return };
         for (i, t) in types.iter().enumerate() {
             let count_text = counts.get(i).cloned().unwrap_or_default();
             log!("  Устройство «{t}», светодиодов/зон: {count_text}");
@@ -169,6 +165,65 @@ pub fn query() {
             }
             SysFreeString(bt);
         }
+        // DLL не выгружаем: внутри у неё могут остаться потоки связи со службой
+        std::mem::forget(lib);
+    }
+}
+
+type InitFn = unsafe extern "C" fn() -> i32;
+type DevInfoFn = unsafe extern "C" fn(*mut *mut SAFEARRAY, *mut *mut SAFEARRAY) -> i32;
+
+/// Initialize + GetDeviceInfo: типы устройств и число светодиодов (строками), всё — в лог.
+unsafe fn devices(init: InitFn, dev_info: DevInfoFn) -> Option<(Vec<String>, Vec<String>)> {
+    // SAFETY: функции из DLL SDK, указатели на свои локальные переменные
+    unsafe {
+        let r = init();
+        log!("  Initialize: {r} ({})", status(r));
+        if r != 0 { return None; }
+        let (mut types, mut counts) = (std::ptr::null_mut(), std::ptr::null_mut());
+        let r = dev_info(&mut types, &mut counts);
+        log!("  GetDeviceInfo: {r} ({})", status(r));
+        if r != 0 { return None; }
+        Some((strings(types), strings(counts)))
+    }
+}
+
+/// Покрасить разъём JRAINBOW силами MSI: стиль NoAnimation + цвет как есть (без нашей гаммы —
+/// MSI Center сам пишет #FF0000 и вентиляторы у друга при этом правильные, 20.12.2026).
+/// Работает, только пока запущены службы MSI.
+pub fn paint_jrainbow((r, g, b): (u8, u8, u8)) {
+    let Some(lib) = load(&format!("JRAINBOW через MSI SDK: #{r:02X}{g:02X}{b:02X}")) else { return };
+    // SAFETY: официальная DLL MSI; сигнатуры — из MysticLight_SDK.h (SimoDax/MSI-mystic-light-tool)
+    unsafe {
+        let init = f!(lib, b"MLAPI_Initialize", InitFn);
+        let dev_info = f!(lib, b"MLAPI_GetDeviceInfo", DevInfoFn);
+        let led_info = f!(lib, b"MLAPI_GetLedInfo", unsafe extern "C" fn(BSTR, u32, Str, *mut *mut SAFEARRAY) -> i32);
+        let set_style = f!(lib, b"MLAPI_SetLedStyle", unsafe extern "C" fn(BSTR, u32, BSTR) -> i32);
+        let set_color = f!(lib, b"MLAPI_SetLedColor", unsafe extern "C" fn(BSTR, u32, u32, u32, u32) -> i32);
+        let color = f!(lib, b"MLAPI_GetLedColor", unsafe extern "C" fn(BSTR, u32, *mut u32, *mut u32, *mut u32) -> i32);
+        let Some((types, counts)) = devices(init, dev_info) else { return };
+        let mut done = false;
+        for (i, t) in types.iter().enumerate() {
+            let bt = SysAllocString(crate::winsys::wide(t).as_ptr());
+            let n = counts.get(i).and_then(|c| c.trim().parse::<u32>().ok()).unwrap_or(16).min(64);
+            for idx in 0..n {
+                let (mut name, mut styles): (BSTR, _) = (std::ptr::null_mut(), std::ptr::null_mut());
+                if led_info(bt, idx, &mut name, &mut styles) != 0 { continue; }
+                let (name, _) = (take(name), strings(styles));
+                if !name.to_ascii_uppercase().starts_with("JRAINBOW") { continue; }
+                let style = SysAllocString(crate::winsys::wide("NoAnimation").as_ptr());
+                let rs = set_style(bt, idx, style);
+                SysFreeString(style);
+                let rc = set_color(bt, idx, r.into(), g.into(), b.into());
+                let (mut cr, mut cg, mut cb) = (0, 0, 0);
+                let back = if color(bt, idx, &mut cr, &mut cg, &mut cb) == 0 { format!("#{cr:02X}{cg:02X}{cb:02X}") } else { "?".into() };
+                log!("  [{idx}] «{name}»: SetLedStyle NoAnimation = {rs} ({}), SetLedColor = {rc} ({}), теперь SDK видит {back}",
+                    status(rs), status(rc));
+                done = true;
+            }
+            SysFreeString(bt);
+        }
+        if !done { log!("  разъём JRAINBOW в SDK не найден"); }
         // DLL не выгружаем: внутри у неё могут остаться потоки связи со службой
         std::mem::forget(lib);
     }

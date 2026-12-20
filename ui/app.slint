@@ -229,6 +229,7 @@ export component App inherits Window {
     callback check-update();
     callback snapshot();
     callback sdk-query();
+    callback sdk-paint(color);
     callback rescan();
     callback open-log();
     pure callback to-hex(color) -> string;
@@ -464,11 +465,13 @@ export component App inherits Window {
                 HorizontalLayout {
                     spacing: 8px;
                     alignment: start;
-                    Button { text: "Спросить MSI SDK"; glyph: "\u{E946}"; enabled: !root.busy; clicked => { root.sdk-query(); } }
-                    Button { text: "Снимок контроллера"; glyph: "\u{E722}"; enabled: !root.busy; clicked => { root.snapshot(); } }
+                    Button { text: "Спросить SDK"; glyph: "\u{E946}"; enabled: !root.busy; clicked => { root.sdk-query(); } }
+                    Button { text: "JRAINBOW через SDK"; glyph: "\u{E790}"; enabled: !root.busy; clicked => { root.sdk-paint(root.colors[11]); } }
+                    Button { text: "Снимок"; glyph: "\u{E722}"; enabled: !root.busy; clicked => { root.snapshot(); } }
                     Button { text: "Искать заново"; glyph: "\u{E72C}"; enabled: !root.busy; clicked => { root.rescan(); } }
                     Button { text: "Открыть лог"; glyph: "\u{E8E5}"; clicked => { root.open-log(); } }
                 }
+                Caption { text: "«JRAINBOW через SDK» красит вентиляторы цветом канала JRAINBOW силами MSI. Работает, пока MSI Center не закрыт."; }
                 Caption { text: "Лог пишется в " + root.log-path + ". Если что-то не так — пришлите этот файл Rusty."; }
                 Card {
                     vertical-stretch: 1;
