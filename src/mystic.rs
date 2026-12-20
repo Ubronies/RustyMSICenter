@@ -87,31 +87,56 @@ fn mode(bus: &dyn Bus, mask: u32, value: u8) -> Result<(), String> {
     command(bus, CMD_MODE, value)
 }
 
+/// Как красить адресный разъём JRAINBOW. Прогоны у друга 20.12.2026: порядок OpenRGB («Старый») зажигает водянку,
+/// но у большинства вентиляторов тёмный уголок в 3–4 диода; всё, что пробовали без служебных команд 84/85/C1/C3/AF,
+/// гасит водянку. Варианты 1–4 меняют в «Старом» ровно одно, чтобы найти, что даёт уголок.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Variant {
+    pub name: &'static str,
+    /// цвет разъёму с маской всех зон (как MSI), а не только адресных; зоны платы потом перекрашиваются заново
+    all_mask: bool,
+    /// писать цвет ещё раз до 8F=FE, как OpenRGB
+    pre_color: bool,
+    /// последнее значение 0x8F: MSI Center оставляет FF, OpenRGB пишет 01
+    commit: u8,
+    /// пауза 300 мс перед 8F=FE и перед финальной 0x8F
+    pause: bool,
+}
+
+pub const VARIANTS: [Variant; 5] = [
+    Variant { name: "Старый", all_mask: false, pre_color: true, commit: 0xFF, pause: false },
+    Variant { name: "1: маска всех зон", all_mask: true, pre_color: true, commit: 0xFF, pause: false },
+    Variant { name: "2: без первого цвета", all_mask: false, pre_color: false, commit: 0xFF, pause: false },
+    Variant { name: "3: финал 0x8F=01", all_mask: false, pre_color: true, commit: 0x01, pause: false },
+    Variant { name: "4: с паузами", all_mask: false, pre_color: true, commit: 0xFF, pause: true },
+];
+
 /// Статичный цвет: каждой обычной зоне свой (по ZONES), адресным разъёмам — `digital`.
 /// Порядок как в OpenRGB: снять эффект, включить «статичный», дать цвета.
-/// `commit` — последнее значение 0x8F для адресных разъёмов: MSI Center оставляет там 0xFF, OpenRGB пишет 0x01
-/// (снимки регистров друга, 20.12.2026). Что из этого правильно для X470 M7 — выясняем на железе.
-pub fn set_static(bus: &dyn Bus, zones: &[(u8, u8, u8); 11], digital: (u8, u8, u8), commit: u8) -> Result<(), String> {
+pub fn set_static(bus: &dyn Bus, zones: &[(u8, u8, u8); 11], digital: (u8, u8, u8), v: Variant) -> Result<(), String> {
     checked(bus)?;
     let _hold = bus.hold()?;
     // эффект держит зоны, пока для его маски не сброшены и режим, и цвет
     mode(bus, ANALOG_ZONES, MODE_RESET)?;
     color(bus, ANALOG_ZONES, (0, 0, 0))?;
     mode(bus, ANALOG_ZONES, MODE_STATIC)?;
+    paint_zones(bus, zones)?;
+    // общий сброс гасит и адресные разъёмы — красим их тоже (OpenRGB SetJRainbowMode, STATIC)
+    jrainbow_static(bus, digital, v)?;
+    if v.all_mask {
+        std::thread::sleep(PAUSE);
+        paint_zones(bus, zones)?;
+    }
+    Ok(())
+}
+
+const PAUSE: Duration = Duration::from_millis(300);
+
+fn paint_zones(bus: &dyn Bus, zones: &[(u8, u8, u8); 11]) -> Result<(), String> {
     for (mask, rgb) in ZONES.iter().zip(zones) {
         color(bus, *mask, *rgb)?;
     }
-    // общий сброс гасит и адресные разъёмы — красим их тоже (OpenRGB SetJRainbowMode, STATIC)
-    jrainbow_static(bus, digital, commit)
-}
-
-/// Чем заканчиваем запись в адресные разъёмы.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Finish {
-    /// обычный порядок OpenRGB, последнее значение 0x8F — это
-    Commit(u8),
-    /// «Новый»: служебные команды разъёма как в OpenRGB, а цвет — на все зоны, как MSI — `set_all_like_msi`
-    AllLikeMsi,
+    Ok(())
 }
 
 fn checked(bus: &dyn Bus) -> Result<(), String> {
@@ -121,43 +146,23 @@ fn checked(bus: &dyn Bus) -> Result<(), String> {
     }
 }
 
-/// «Новый» (0.1.14). Прогон у друга 20.12.2026: порядок OpenRGB зажигает водянку, но на каждом вентиляторе тёмные
-/// 3–4 диода; цвет на все зоны (80–83=FF, как MSI) красит вентиляторы целиком, но без 84/85/C1/C3/AF водянка тёмная.
-/// Похоже, первые диоды ленты сидят на битах 0x0700, которых нет в маске адресных зон. Берём лучшее от обоих:
-/// плата в «статичный», служебные команды разъёма, 8F FE → цвет на все зоны → 8F FF, пауза, потом зоны платы.
-pub fn set_all_like_msi(bus: &dyn Bus, zones: &[(u8, u8, u8); 11], fans: (u8, u8, u8)) -> Result<(), String> {
-    checked(bus)?;
-    let _hold = bus.hold()?;
-    mode(bus, ANALOG_ZONES, MODE_RESET)?;
-    color(bus, ANALOG_ZONES, (0, 0, 0))?;
-    mode(bus, ANALOG_ZONES, MODE_STATIC)?;
+fn jrainbow_static(bus: &dyn Bus, rgb: (u8, u8, u8), v: Variant) -> Result<(), String> {
+    // цвет обычно передаём только с маской адресных зон, чтобы не затереть обычные
+    let mask = if v.all_mask { 0xFFFF_FFFF } else { DIGITAL_ZONES };
     select(bus, 0)?;
-    for (reg, v) in [(CMD_DIGITAL_ENABLE, 1), (0x84, 0xFE), (0x85, 0), (0xC1, 0), (0xC3, 0), (0xAF, 0)] {
-        command(bus, reg, v)?;
+    for (reg, val) in [(CMD_DIGITAL_ENABLE, 1), (0x84, 0xFE), (0x85, 0), (0xC1, 0), (0xC3, 0), (0xAF, 0)] {
+        command(bus, reg, val)?;
     }
+    if v.pre_color {
+        color(bus, mask, rgb)?;
+        select(bus, 0)?;
+    }
+    if v.pause { std::thread::sleep(PAUSE); }
     command(bus, CMD_DIGITAL_STATIC, 0xFE)?;
-    color(bus, 0xFFFF_FFFF, fans)?;
-    command(bus, CMD_DIGITAL_STATIC, 0xFF)?;
-    // дать ленте дописаться: в 0.1.12 запись сразу после FF обрывала её
-    std::thread::sleep(Duration::from_millis(500));
-    for (mask, rgb) in ZONES.iter().zip(zones) {
-        color(bus, *mask, *rgb)?;
-    }
-    Ok(())
-}
-
-fn jrainbow_static(bus: &dyn Bus, rgb: (u8, u8, u8), commit: u8) -> Result<(), String> {
+    color(bus, mask, rgb)?;
     select(bus, 0)?;
-    for (reg, v) in [(CMD_DIGITAL_ENABLE, 1), (0x84, 0xFE), (0x85, 0), (0xC1, 0), (0xC3, 0), (0xAF, 0)] {
-        command(bus, reg, v)?;
-    }
-    color(bus, DIGITAL_ZONES, rgb)?;
-    select(bus, 0)?;
-    // цвет передаём только с маской адресных зон, чтобы не затереть обычные
-    command(bus, CMD_DIGITAL_STATIC, 0xFE)?;
-    color(bus, DIGITAL_ZONES, rgb)?;
-    select(bus, 0)?;
-    command(bus, CMD_DIGITAL_STATIC, commit)
+    if v.pause { std::thread::sleep(PAUSE); }
+    command(bus, CMD_DIGITAL_STATIC, v.commit)
 }
 
 #[cfg(test)]
@@ -173,29 +178,33 @@ mod tests {
     }
 
     #[test]
-    fn new_way_extras_then_all_zone_color_then_board_by_zone() {
-        let f = board(0x77);
-        let mut zones = [(1, 2, 3); 11];
-        zones[0] = (0x11, 0x22, 0x33);
-        set_all_like_msi(&f, &zones, (0xFF, 0, 0)).unwrap();
-        let w = f.writes.borrow();
-        let fe = w.iter().position(|x| x == "29:8F=FE").expect("FE перед цветом");
-        for reg in ["9D=01", "84=FE", "85=00", "C1=00", "C3=00", "AF=00"] {
-            assert_eq!(w[..fe].iter().filter(|x| **x == format!("29:{reg}")).count(), 3, "{reg} до FE");
-        }
-        assert_eq!(w[fe..fe + 13], ["29:8F=FE", "29:8F=FE", "29:8F=FE", "29:80=FF", "29:81=FF", "29:82=FF", "29:83=FF",
-            "29:88=FF", "29:89=00", "29:8A=00", "29:8F=FF", "29:8F=FF", "29:8F=FF"]);
-        assert!(!w[fe..].iter().any(|x| x.starts_with("29:9F=")), "после разъёмов режим не трогаем");
+    fn variants_differ_from_old_in_one_thing() {
+        let run = |v: Variant| {
+            let f = board(0x77);
+            set_static(&f, &[(1, 2, 3); 11], (0x5A, 0xD1, 0xFF), v).unwrap();
+            f.writes.take()
+        };
+        let old = run(VARIANTS[0]);
+        let digital = ["29:80=00", "29:81=F8", "29:82=FF", "29:83=FF", "29:88=5A", "29:89=D1", "29:8A=FF"];
+        let all = ["29:80=FF", "29:81=FF", "29:82=FF", "29:83=FF", "29:88=5A", "29:89=D1", "29:8A=FF"];
+        assert_eq!(old.windows(7).filter(|x| *x == digital).count(), 2);
+        // 1: оба цвета с маской всех зон, потом зоны платы заново — последней снова 0x0200
+        let w = run(VARIANTS[1]);
+        assert_eq!(w.windows(7).filter(|x| *x == all).count(), 2);
         assert!(w.ends_with(&["29:80=00".into(), "29:81=02".into(), "29:82=00".into(), "29:83=00".into(),
             "29:88=01".into(), "29:89=02".into(), "29:8A=03".into()]));
-        assert!(w.windows(7).any(|x| x == ["29:80=00", "29:81=04", "29:82=00", "29:83=00", "29:88=11", "29:89=22", "29:8A=33"]));
+        // 2: цвет только один раз, после FE
+        let w = run(VARIANTS[2]);
+        assert_eq!(w.windows(7).filter(|x| *x == digital).count(), 1);
+        assert_eq!(w.len(), old.len() - 11);
+        // 4: те же записи, что у «Старого»
+        assert_eq!(run(VARIANTS[4]), old);
     }
 
     #[test]
     fn unknown_board_is_never_written() {
         let f = board(0x12);
-        assert!(set_static(&f, &[(255, 0, 0); 11], (255, 0, 0), 1).is_err());
-        assert!(set_all_like_msi(&f, &[(255, 0, 0); 11], (255, 0, 0)).is_err());
+        assert!(set_static(&f, &[(255, 0, 0); 11], (255, 0, 0), VARIANTS[0]).is_err());
         assert!(f.writes.borrow().is_empty());
     }
 
@@ -204,7 +213,7 @@ mod tests {
         let f = board(0x77);
         let mut zones = [(0xE0, 0x26, 0x2F); 11];
         zones[0] = (0x11, 0x22, 0x33); // кожух I/O — свой цвет
-        set_static(&f, &zones, (0x5A, 0xD1, 0xFF), 1).unwrap();
+        set_static(&f, &zones, (0x5A, 0xD1, 0xFF), VARIANTS[3]).unwrap();
         let w = f.writes.borrow();
         // кожух I/O: маска 0x0400, R, G и синий байт, который применяет цвет
         let io = ["29:80=00", "29:81=04", "29:82=00", "29:83=00", "29:88=11", "29:89=22", "29:8A=33"];
@@ -223,7 +232,7 @@ mod tests {
     #[test]
     fn msi_style_commit_ends_with_ff() {
         let f = board(0x77);
-        set_static(&f, &[(255, 0, 0); 11], (255, 0, 0), 0xFF).unwrap();
+        set_static(&f, &[(255, 0, 0); 11], (255, 0, 0), VARIANTS[0]).unwrap();
         let w = f.writes.borrow();
         assert_eq!(&w[w.len() - 3..], ["29:8F=FF", "29:8F=FF", "29:8F=FF"]);
     }

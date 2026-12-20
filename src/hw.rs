@@ -106,12 +106,8 @@ pub fn detect() -> Found {
 }
 
 /// Применить цвета каналов; в ответе — короткий итог для окна (подробности в логе).
-pub fn apply(found: &Found, colors: &[Rgb; CHANNELS], limit: u8, blue: u8, finish: mystic::Finish) -> Result<String, String> {
-    let how = match finish {
-        mystic::Finish::Commit(c) => format!("предел JRAINBOW {limit}, финал 0x8F={c:02X}"),
-        mystic::Finish::AllLikeMsi => "новый: команды OpenRGB, цвет на все зоны, плата по зонам".into(),
-    };
-    let how = format!("{how}, синий JRAINBOW {blue}%");
+pub fn apply(found: &Found, colors: &[Rgb; CHANNELS], limit: u8, blue: u8, variant: mystic::Variant) -> Result<String, String> {
+    let how = format!("вариант «{}», предел JRAINBOW {limit}, синий JRAINBOW {blue}%", variant.name);
     log!("Применяю ({how}): {}", colors.iter().map(|&c| hex(c)).collect::<Vec<_>>().join(" "));
     if crate::demo() {
         std::thread::sleep(std::time::Duration::from_millis(800));
@@ -126,10 +122,7 @@ pub fn apply(found: &Found, colors: &[Rgb; CHANNELS], limit: u8, blue: u8, finis
     let mut done = Vec::new();
     let mut errors = Vec::new();
     match found.board_port {
-        Some(port) => match SmBus::new(port).and_then(|bus| match finish {
-            mystic::Finish::Commit(c) => mystic::set_static(&bus, &zones, digital(fans, limit), c),
-            mystic::Finish::AllLikeMsi => mystic::set_all_like_msi(&bus, &zones, fans),
-        }) {
+        Some(port) => match SmBus::new(port).and_then(|bus| mystic::set_static(&bus, &zones, digital(fans, limit), variant)) {
             Ok(()) => { log!("  плата: готово"); done.push("плата"); }
             Err(e) => { log!("  плата: {e}"); errors.push(format!("плата: {e}")); }
         },

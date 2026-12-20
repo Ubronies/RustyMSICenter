@@ -211,7 +211,7 @@ export component App inherits Window {
     // предел яркости адресного канала JRAINBOW/JCORSAIR, 1..255 (см. hw::digital)
     in-out property <float> digital-limit: 255;
     in-out property <float> digital-blue: 85;
-    in-out property <int> jrainbow-style: 1;
+    in-out property <int> jrainbow-style: 0;
     in property <bool> installed;
     in property <bool> desktop-icon;
     in property <bool> autostart;
@@ -520,7 +520,7 @@ export component App inherits Window {
                         spacing: 10px;
                         Heading { text: "Предел яркости JRAINBOW / JCORSAIR"; }
                         Caption {
-                            text: "Самое большое значение цвета для адресного разъёма (в «Новом» не действует). «Синий» убирает голубизну белого у вентиляторов. Подбирайте на белом #FFFFFF и жмите «Применить» на странице подсветки. Железу это ничем не грозит.";
+                            text: "Самое большое значение цвета для адресного разъёма. «Синий» убирает голубизну белого у вентиляторов. Подбирайте на белом #FFFFFF и жмите «Применить» на странице подсветки. Железу это ничем не грозит.";
                             wrap: word-wrap;
                         }
                         HorizontalLayout {
@@ -540,12 +540,12 @@ export component App inherits Window {
                             }
                             Label { text: round(root.digital-blue); width: 36px; horizontal-alignment: right; }
                         }
-                        Label { text: "Как красить разъём JRAINBOW"; }
+                        Label { text: "Как красить разъём JRAINBOW (1–4 — пробы против тёмного уголка)"; }
                         HorizontalLayout {
                             alignment: start;
                             Segmented {
-                                options: ["Старый", "Новый"];
-                                segment-width: 110px;
+                                options: ["Старый", "1", "2", "3", "4"];
+                                segment-width: 72px;
                                 selected <=> root.jrainbow-style;
                             }
                         }
