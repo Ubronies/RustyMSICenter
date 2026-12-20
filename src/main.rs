@@ -4,6 +4,7 @@
 
 mod ene;
 mod hw;
+mod install;
 mod inventory;
 mod log;
 mod msi_center;
@@ -142,6 +143,19 @@ fn main() -> Result<(), slint::PlatformError> {
         }
         return Ok(());
     }
+    let has = |a: &str| std::env::args().any(|x| x == a);
+    if has(install::UNINSTALL_ARG) {
+        install::uninstall();
+        return Ok(());
+    }
+    if has(install::APPLY_ARG) {
+        apply_saved();
+        return Ok(());
+    }
+    // скачанная копия ставит себя в %LOCALAPPDATA%\Programs и запускается оттуда
+    if !demo() && install::take_over() {
+        return Ok(());
+    }
     let exe = std::env::current_exe().unwrap_or_default();
     update::cleanup(&exe);
     log!("==== Rusty MSI Center v{VERSION} запущен: {}", exe.display());
@@ -170,6 +184,15 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     });
     app.on_parse_hex(|s| parse_hex(&s).unwrap_or(slint::Color::from_argb_u8(0, 0, 0, 0)));
+    app.set_installed(install::is_installed());
+    app.set_desktop_icon(install::has_desktop());
+    app.set_autostart(install::has_autostart());
+    {
+        let w = app.as_weak();
+        app.on_set_desktop(move |on| setup(&w, on, install::set_desktop, |a, v| a.set_desktop_icon(v)));
+        let w = app.as_weak();
+        app.on_set_autostart(move |on| setup(&w, on, install::set_autostart, |a, v| a.set_autostart(v)));
+    }
     app.on_open_url(|u| winsys::open(&u));
     app.on_open_log(|| winsys::open(&log::path().display().to_string()));
 
@@ -277,6 +300,46 @@ fn main() -> Result<(), slint::PlatformError> {
     app.run()?;
     log!("==== Закрыт");
     Ok(())
+}
+
+/// Переключатель на странице настроек: действие в фоне (PowerShell и schtasks небыстрые),
+/// переключатель встаёт по результату. В демо только двигаем переключатель.
+fn setup(app: &Weak<App>, on: bool, act: fn(bool) -> Result<(), String>, show: fn(&App, bool)) {
+    let w = app.clone();
+    std::thread::spawn(move || {
+        let r = if demo() { Ok(()) } else { act(on) };
+        if let Err(e) = &r {
+            log!("Настройки: не вышло ({e})");
+        }
+        ui(&w, move |a| {
+            show(&a, if r.is_ok() { on } else { !on });
+            a.set_setup_error(r.err().map(|e| format!("Не вышло: {e}")).unwrap_or_default().into());
+        });
+    });
+}
+
+/// `--apply` (автозапуск при входе): закрыть MSI Center, найти железо, поставить сохранённые цвета, выйти. Без окна.
+fn apply_saved() {
+    log!("==== Автозапуск v{VERSION}: ставлю сохранённые цвета");
+    let Some(colors) = load_channels() else {
+        log!("Сохранённых цветов нет: сначала «Применить» в окне");
+        return;
+    };
+    let items = msi_center::find();
+    if !items.is_empty() {
+        for line in msi_center::close(&items) {
+            log!("MSI: {line}");
+        }
+        std::thread::sleep(std::time::Duration::from_secs(2));
+    }
+    let found = hw::detect();
+    let mut rgb = [(0, 0, 0); hw::CHANNELS];
+    for (slot, c) in rgb.iter_mut().zip(&colors) {
+        *slot = (c.red(), c.green(), c.blue());
+    }
+    match hw::apply(&found, &rgb, load_limit().unwrap_or(255)) {
+        Ok(t) | Err(t) => log!("Автозапуск: {t}"),
+    }
 }
 
 /// Настройки между запусками лежат в %APPDATA%\RustyMSICenter.

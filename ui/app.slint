@@ -2,7 +2,7 @@
 // Главный элемент — схема платы и планок, которая светится выбранным цветом там, куда он пойдёт.
 
 import { Theme } from "theme.slint";
-import { Card, Label, Caption, Heading, Icon, Slider, Button, InfoBar, Field } from "controls.slint";
+import { Card, Label, Caption, Heading, Icon, Slider, Button, InfoBar, Field, Toggle } from "controls.slint";
 import { AboutPage } from "about.slint";
 
 component NavItem inherits Rectangle {
@@ -210,6 +210,12 @@ export component App inherits Window {
     in property <string> update-check; // итог ручной проверки обновлений
     // предел яркости адресного канала JRAINBOW/JCORSAIR, 1..255 (см. hw::digital)
     in-out property <float> digital-limit: 255;
+    in property <bool> installed;
+    in property <bool> desktop-icon;
+    in property <bool> autostart;
+    in property <string> setup-error;
+    callback set-desktop(bool);
+    callback set-autostart(bool);
     in property <string> log-text;
     in property <string> log-path;
 
@@ -518,6 +524,34 @@ export component App inherits Window {
                             }
                             Label { text: round(root.digital-limit); width: 36px; horizontal-alignment: right; }
                         }
+                    }
+                }
+                Card {
+                    VerticalLayout {
+                        padding: Theme.pad;
+                        spacing: 10px;
+                        Heading { text: "Запуск и значки"; }
+                        Caption {
+                            text: root.installed
+                                ? "Программа есть в «Пуск» → Rusty Inc, там же «Удалить Rusty MSI Center»."
+                                : "Эта копия запущена не из папки установки (сборка разработчика или демо).";
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            spacing: 12px;
+                            Label { text: "Значок на рабочем столе"; vertical-alignment: center; }
+                            Rectangle { horizontal-stretch: 1; }
+                            Toggle { on: root.desktop-icon; controlled: true; toggled(v) => { root.set-desktop(v); } }
+                        }
+                        HorizontalLayout {
+                            spacing: 12px;
+                            VerticalLayout {
+                                Label { text: "Ставить мои цвета при входе в Windows"; }
+                                Caption { text: "Через 20 секунд после входа закроет MSI Center и поставит последние применённые цвета, без окна."; wrap: word-wrap; }
+                            }
+                            Toggle { on: root.autostart; controlled: true; toggled(v) => { root.set-autostart(v); } }
+                        }
+                        if root.setup-error != "": Caption { text: root.setup-error; color: Theme.accent; wrap: word-wrap; }
                     }
                 }
                 Rectangle { vertical-stretch: 1; }
