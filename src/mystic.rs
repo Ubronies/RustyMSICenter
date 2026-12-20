@@ -89,7 +89,9 @@ fn mode(bus: &dyn Bus, mask: u32, value: u8) -> Result<(), String> {
 
 /// Статичный цвет: каждой обычной зоне свой (по ZONES), адресным разъёмам — `digital`.
 /// Порядок как в OpenRGB: снять эффект, включить «статичный», дать цвета.
-pub fn set_static(bus: &dyn Bus, zones: &[(u8, u8, u8); 11], digital: (u8, u8, u8)) -> Result<(), String> {
+/// `commit` — последнее значение 0x8F для адресных разъёмов: MSI Center оставляет там 0xFF, OpenRGB пишет 0x01
+/// (снимки регистров друга, 20.12.2026). Что из этого правильно для X470 M7 — выясняем на железе.
+pub fn set_static(bus: &dyn Bus, zones: &[(u8, u8, u8); 11], digital: (u8, u8, u8), commit: u8) -> Result<(), String> {
     let p = probe(bus)?;
     if !p.supported() {
         return Err(format!("контроллер 0x29 ответил id 0x{:02X}, подпись 0x{:02X} — плата не та, писать не буду", p.board_id, p.signature));
@@ -103,10 +105,10 @@ pub fn set_static(bus: &dyn Bus, zones: &[(u8, u8, u8); 11], digital: (u8, u8, u
         color(bus, *mask, *rgb)?;
     }
     // общий сброс гасит и адресные разъёмы — красим их тоже (OpenRGB SetJRainbowMode, STATIC)
-    jrainbow_static(bus, digital)
+    jrainbow_static(bus, digital, commit)
 }
 
-fn jrainbow_static(bus: &dyn Bus, rgb: (u8, u8, u8)) -> Result<(), String> {
+fn jrainbow_static(bus: &dyn Bus, rgb: (u8, u8, u8), commit: u8) -> Result<(), String> {
     select(bus, 0)?;
     for (reg, v) in [(CMD_DIGITAL_ENABLE, 1), (0x84, 0xFE), (0x85, 0), (0xC1, 0), (0xC3, 0), (0xAF, 0)] {
         command(bus, reg, v)?;
@@ -117,7 +119,7 @@ fn jrainbow_static(bus: &dyn Bus, rgb: (u8, u8, u8)) -> Result<(), String> {
     command(bus, CMD_DIGITAL_STATIC, 0xFE)?;
     color(bus, DIGITAL_ZONES, rgb)?;
     select(bus, 0)?;
-    command(bus, CMD_DIGITAL_STATIC, 1)
+    command(bus, CMD_DIGITAL_STATIC, commit)
 }
 
 #[cfg(test)]
@@ -135,7 +137,7 @@ mod tests {
     #[test]
     fn unknown_board_is_never_written() {
         let f = board(0x12);
-        assert!(set_static(&f, &[(255, 0, 0); 11], (255, 0, 0)).is_err());
+        assert!(set_static(&f, &[(255, 0, 0); 11], (255, 0, 0), 1).is_err());
         assert!(f.writes.borrow().is_empty());
     }
 
@@ -144,7 +146,7 @@ mod tests {
         let f = board(0x77);
         let mut zones = [(0xE0, 0x26, 0x2F); 11];
         zones[0] = (0x11, 0x22, 0x33); // кожух I/O — свой цвет
-        set_static(&f, &zones, (0x5A, 0xD1, 0xFF)).unwrap();
+        set_static(&f, &zones, (0x5A, 0xD1, 0xFF), 1).unwrap();
         let w = f.writes.borrow();
         // кожух I/O: маска 0x0400, R, G и синий байт, который применяет цвет
         let io = ["29:80=00", "29:81=04", "29:82=00", "29:83=00", "29:88=11", "29:89=22", "29:8A=33"];
@@ -158,5 +160,13 @@ mod tests {
         assert_eq!(&w[w.len() - 3..], ["29:8F=01", "29:8F=01", "29:8F=01"]);
         // режим «статичный» отправлен трижды
         assert_eq!(w.iter().filter(|s| *s == "29:9F=02").count(), 3);
+    }
+
+    #[test]
+    fn msi_style_commit_ends_with_ff() {
+        let f = board(0x77);
+        set_static(&f, &[(255, 0, 0); 11], (255, 0, 0), 0xFF).unwrap();
+        let w = f.writes.borrow();
+        assert_eq!(&w[w.len() - 3..], ["29:8F=FF", "29:8F=FF", "29:8F=FF"]);
     }
 }

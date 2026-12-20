@@ -2,7 +2,7 @@
 // Главный элемент — схема платы и планок, которая светится выбранным цветом там, куда он пойдёт.
 
 import { Theme } from "theme.slint";
-import { Card, Label, Caption, Heading, Icon, Slider, Button, InfoBar, Field, Toggle } from "controls.slint";
+import { Card, Label, Caption, Heading, Icon, Slider, Button, InfoBar, Field, Toggle, Segmented } from "controls.slint";
 import { AboutPage } from "about.slint";
 
 component NavItem inherits Rectangle {
@@ -210,6 +210,7 @@ export component App inherits Window {
     in property <string> update-check; // итог ручной проверки обновлений
     // предел яркости адресного канала JRAINBOW/JCORSAIR, 1..255 (см. hw::digital)
     in-out property <float> digital-limit: 255;
+    in-out property <int> jrainbow-style;
     in property <bool> installed;
     in property <bool> desktop-icon;
     in property <bool> autostart;
@@ -513,7 +514,7 @@ export component App inherits Window {
                         spacing: 10px;
                         Heading { text: "Предел яркости JRAINBOW / JCORSAIR"; }
                         Caption {
-                            text: "Самое большое значение цвета, которое уйдёт на адресный разъём. Если яркие цвета уходят в розовый или синий — уменьшайте и жмите «Применить» на странице подсветки. Железу это ничем не грозит: меняется только число в команде.";
+                            text: "Самое большое значение цвета для адресного разъёма. Ниже — второй опыт: как завершать настройку разъёма. Пробуйте с чисто красным #FF0000 и жмите «Применить» на странице подсветки. Железу это ничем не грозит.";
                             wrap: word-wrap;
                         }
                         HorizontalLayout {
@@ -523,6 +524,16 @@ export component App inherits Window {
                                 value <=> root.digital-limit;
                             }
                             Label { text: round(root.digital-limit); width: 36px; horizontal-alignment: right; }
+                        }
+                        HorizontalLayout {
+                            spacing: 12px;
+                            Label { text: "Последняя команда разъёму"; vertical-alignment: center; }
+                            Rectangle { horizontal-stretch: 1; }
+                            Segmented {
+                                options: ["Как MSI Center", "Как OpenRGB"];
+                                segment-width: 130px;
+                                selected <=> root.jrainbow-style;
+                            }
                         }
                     }
                 }
@@ -547,7 +558,7 @@ export component App inherits Window {
                             spacing: 12px;
                             VerticalLayout {
                                 Label { text: "Ставить мои цвета при входе в Windows"; }
-                                Caption { text: "Через 20 секунд после входа закроет MSI Center и поставит последние применённые цвета, без окна."; wrap: word-wrap; }
+                                Caption { text: "Через 20 с после входа закроет MSI Center и поставит последние цвета."; wrap: word-wrap; }
                             }
                             Toggle { on: root.autostart; controlled: true; toggled(v) => { root.set-autostart(v); } }
                         }

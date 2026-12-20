@@ -174,6 +174,7 @@ fn main() -> Result<(), slint::PlatformError> {
     app.set_hex_text(hex_shared(app.get_current()));
     // каналы: сначала у всех текущий цвет окна
     app.set_digital_limit(load_limit().unwrap_or(255) as f32);
+    app.set_jrainbow_style(i32::from(load_commit() != MSI_COMMIT));
     let saved = load_channels().unwrap_or_else(|| vec![app.get_current(); hw::CHANNELS]);
     let colors = std::rc::Rc::new(VecModel::from(saved));
     app.set_colors(ModelRc::from(colors.clone()));
@@ -241,12 +242,14 @@ fn main() -> Result<(), slint::PlatformError> {
             let (w, found) = (w.clone(), found.lock().unwrap().clone());
             let limit = w.upgrade().map_or(255, |a| a.get_digital_limit().round().clamp(1.0, 255.0) as u8);
             save_limit(limit);
+            let commit = w.upgrade().map_or(MSI_COMMIT, |a| if a.get_jrainbow_style() == 0 { MSI_COMMIT } else { OPENRGB_COMMIT });
+            save_commit(commit);
             if let Some(a) = w.upgrade() {
                 a.set_busy(true);
                 a.set_status("".into());
             }
             std::thread::spawn(move || {
-                let r = hw::apply(&found, &rgb, limit);
+                let r = hw::apply(&found, &rgb, limit, commit);
                 ui(&w, move |a| {
                     let bad = r.is_err();
                     a.set_status(match r { Ok(t) | Err(t) => t }.into());
@@ -337,7 +340,7 @@ fn apply_saved() {
     for (slot, c) in rgb.iter_mut().zip(&colors) {
         *slot = (c.red(), c.green(), c.blue());
     }
-    match hw::apply(&found, &rgb, load_limit().unwrap_or(255)) {
+    match hw::apply(&found, &rgb, load_limit().unwrap_or(255), load_commit()) {
         Ok(t) | Err(t) => log!("Автозапуск: {t}"),
     }
 }
@@ -355,6 +358,20 @@ fn load_limit() -> Option<u8> { std::fs::read_to_string(data_file("jrainbow_limi
 fn save_limit(limit: u8) {
     if let Some(path) = data_file("jrainbow_limit.txt").filter(|_| !demo()) {
         let _ = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(path, limit.to_string()));
+    }
+}
+
+/// Последняя команда адресным разъёмам (0x8F): как оставляет MSI Center или как пишет OpenRGB.
+const MSI_COMMIT: u8 = 0xFF;
+const OPENRGB_COMMIT: u8 = 0x01;
+
+fn load_commit() -> u8 {
+    data_file("jrainbow_commit.txt").and_then(|p| std::fs::read_to_string(p).ok()).and_then(|s| s.trim().parse().ok()).unwrap_or(MSI_COMMIT)
+}
+
+fn save_commit(commit: u8) {
+    if let Some(path) = data_file("jrainbow_commit.txt").filter(|_| !demo()) {
+        let _ = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(path, commit.to_string()));
     }
 }
 
